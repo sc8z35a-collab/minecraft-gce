@@ -11,7 +11,7 @@ LOG_FILE="/var/log/mc-startup.log"
 exec > >(tee -a "$LOG_FILE") 2>&1
 
 echo "=================================================================="
-echo "[$(date -Iseconds)] Hyper Minecraft GCE Startup Script v2 開始"
+echo "[$(date -Iseconds)] Hyper Minecraft GCE Startup Script v3 開始"
 echo "=================================================================="
 
 # ------------------------------------------------------------------------------
@@ -30,6 +30,11 @@ get_meta() {
   fi
 }
 
+get_external_ip() {
+  curl -fsS --max-time 3 -H "Metadata-Flavor: Google" \
+    "http://metadata.google.internal/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip" 2>/dev/null || true
+}
+
 MC_ENGINE="$(get_meta "mc-engine" "purpur")"
 MC_VERSION="$(get_meta "mc-version" "latest")"
 MC_MEMORY="$(get_meta "mc-memory" "auto")"
@@ -46,6 +51,7 @@ MC_SEED="$(get_meta "mc-seed" "")"
 MC_WHITELIST="$(get_meta "mc-whitelist" "false")"
 MC_EULA="$(get_meta "mc-eula" "true")"
 INSTALL_EXTRAS="$(get_meta "install-extras" "true")"
+INSTALL_MCXBOX="$(get_meta "install-mcxbox" "false")"
 
 MC_DIR="/opt/minecraft"
 MC_USER="minecraft"
@@ -53,7 +59,7 @@ STATE_DIR="/run/minecraft"
 mkdir -p "$STATE_DIR"
 
 echo "[INFO] エンジン=${MC_ENGINE}, バージョン=${MC_VERSION}, メモリ=${MC_MEMORY}, GC=${MC_GC}"
-echo "[INFO] 描画距離=${VIEW_DISTANCE}, シミュレーション距離=${SIM_DISTANCE}, 自動停止=最大${AUTO_STOP_MIN}分/無人${IDLE_STOP_MIN}分"
+echo "[INFO] 描画距離=${VIEW_DISTANCE}, シミュレーション距離=${SIM_DISTANCE}, 自動停止=最大${AUTO_STOP_MIN}分/無人${IDLE_STOP_MIN}分, Switchフレンド配信=${INSTALL_MCXBOX}"
 
 # ------------------------------------------------------------------------------
 # 2. OS / カーネル / ストレージ / ネットワーク極限チューニング
@@ -164,12 +170,12 @@ fi
 mkdir -p "${MC_DIR}/plugins" "${MC_DIR}/backups" "${MC_DIR}/logs" "${MC_DIR}/config"
 
 # ------------------------------------------------------------------------------
-# 5. Purpur / Paper (Fill v3) + Geyser + Floodgate + Chunky + ViaVersion ダウンローダー
+# 5. Purpur / Paper (Fill v3) + Geyser + Floodgate + Chunky + ViaVersion + MCXboxBroadcast ダウンローダー
 # ------------------------------------------------------------------------------
 cat >/usr/local/bin/mc-download-core.py <<'PYEOF'
 #!/usr/bin/env python3
 """
-Purpur / PaperMC (Fill v3 API) + GeyserMC + Floodgate + Chunky + ViaVersion
+Purpur / PaperMC (Fill v3 API) + GeyserMC + Floodgate + Chunky + ViaVersion + MCXboxBroadcast
 チェックサム＆JAR形式検証付き安全ダウンローダー
 """
 import hashlib
@@ -180,18 +186,23 @@ import time
 import urllib.parse
 import urllib.request
 
-USER_AGENT = "minecraft-gce-hyper/2.0 (https://github.com/sc8z35a-collab/minecraft-gce)"
+USER_AGENT = "minecraft-gce-hyper/3.0 (https://github.com/sc8z35a-collab/minecraft-gce)"
 PAPER_API_BASE = "https://fill.papermc.io/v3/projects/paper"
 PURPUR_API_BASE = "https://api.purpurmc.org/v2/purpur"
 MODRINTH_API_BASE = "https://api.modrinth.com/v2"
 GEYSER_URL = "https://download.geysermc.org/v2/projects/geyser/versions/latest/builds/latest/downloads/spigot"
 FLOODGATE_URL = "https://download.geysermc.org/v2/projects/floodgate/versions/latest/builds/latest/downloads/spigot"
+MCXBOX_GITHUB_API = "https://api.github.com/repos/MCXboxBroadcast/Broadcaster/releases/latest"
+MCXBOX_MODRINTH_SLUG = "mcxboxbroadcast"
 
 
-def http_get(url: str, retries: int = 4, timeout: int = 45) -> bytes:
+def http_get(url: str, retries: int = 4, timeout: int = 45, extra_headers: dict | None = None) -> bytes:
     last_err = None
+    headers = {"User-Agent": USER_AGENT}
+    if extra_headers:
+        headers.update(extra_headers)
     for attempt in range(1, retries + 1):
-        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        req = urllib.request.Request(url, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.read()
@@ -203,8 +214,8 @@ def http_get(url: str, retries: int = 4, timeout: int = 45) -> bytes:
     raise RuntimeError(f"ダウンロード失敗: {url} ({last_err})")
 
 
-def http_get_json(url: str):
-    return json.loads(http_get(url).decode("utf-8"))
+def http_get_json(url: str, extra_headers: dict | None = None):
+    return json.loads(http_get(url, extra_headers=extra_headers).decode("utf-8"))
 
 
 def ver_sort_key(v: str):
@@ -233,6 +244,7 @@ def download_jar(
         actual = h.hexdigest()
         if actual.lower() != expected_hash.lower():
             raise RuntimeError(f"{hash_algo.upper()} 不一致: expected={expected_hash}, actual={actual}")
+    os.makedirs(os.path.dirname(dest_path), exist_ok=True)
     with open(tmp_path, "wb") as f:
         f.write(raw)
     os.replace(tmp_path, dest_path)
@@ -376,15 +388,116 @@ def download_modrinth_plugin(slug: str, dest_name: str, plugins_dir: str, mc_ver
         return False
 
 
+def download_mcxboxbroadcast(mc_dir: str) -> str:
+    """
+    MCXboxBroadcastExtension.jar (Switch/Switch 2 フレンド欄参加用 Geyser 拡張) を導入。
+    1) GitHub Releases API (SHA-256 検証)
+    2) 失敗時は Modrinth API v2 (SHA-512 検証) へ自動フォールバック
+    """
+    ext_dir = os.path.join(mc_dir, "plugins", "Geyser-Spigot", "extensions")
+    os.makedirs(ext_dir, exist_ok=True)
+    dest_path = os.path.join(ext_dir, "MCXboxBroadcastExtension.jar")
+    ver_file = os.path.join(ext_dir, ".mcxbox_version")
+
+    gh_err = None
+    try:
+        print("[DL] MCXboxBroadcast (GitHub Releases 最新版) を照会中...")
+        rel = http_get_json(MCXBOX_GITHUB_API, extra_headers={"Accept": "application/vnd.github+json"})
+        tag = str(rel.get("tag_name") or "latest")
+        assets = rel.get("assets") or []
+        asset = next((a for a in assets if a.get("name") == "MCXboxBroadcastExtension.jar"), None)
+        if asset is None:
+            asset = next(
+                (a for a in assets if str(a.get("name", "")).endswith(".jar") and "extension" in str(a.get("name", "")).lower()),
+                None,
+            )
+        if asset is None or not asset.get("browser_download_url"):
+            raise RuntimeError("MCXboxBroadcastExtension.jar アセットが見つかりません。")
+
+        digest = str(asset.get("digest") or "")
+        expected_sha256 = digest.split(":", 1)[1] if digest.startswith("sha256:") else ""
+        print(f"[DL] MCXboxBroadcast Extension build #{tag} をダウンロード＆SHA-256検証中...")
+        download_jar(
+            asset["browser_download_url"],
+            dest_path,
+            expected_hash=expected_sha256,
+            hash_algo="sha256",
+            min_bytes=1_000_000,
+        )
+        ver_str = f"MCXboxBroadcast build #{tag} (GitHub)"
+        with open(ver_file, "w", encoding="utf-8") as f:
+            f.write(ver_str + "\n")
+        print(f"[OK] {ver_str} インストール完了！")
+        return ver_str
+    except Exception as e:
+        gh_err = e
+        print(f"[WARN] GitHub からの MCXboxBroadcast 取得失敗のため Modrinth へフォールバックします: {e}", file=sys.stderr)
+
+    try:
+        versions_data = http_get_json(f"{MODRINTH_API_BASE}/project/{MCXBOX_MODRINTH_SLUG}/version")
+        if not isinstance(versions_data, list) or not versions_data:
+            raise RuntimeError("Modrinth バージョン一覧が空でした。")
+
+        chosen = None
+        jar_file = None
+        for prefer_release in (True, False):
+            for v in versions_data:
+                if prefer_release and v.get("version_type") != "release":
+                    continue
+                files = v.get("files") or []
+                cand = next(
+                    (f for f in files if str(f.get("filename", "")).endswith(".jar") and "extension" in str(f.get("filename", "")).lower()),
+                    None,
+                )
+                if cand is None:
+                    cand = next((f for f in files if f.get("primary") and str(f.get("filename", "")).endswith(".jar")), None)
+                if cand and cand.get("url"):
+                    chosen = v
+                    jar_file = cand
+                    break
+            if jar_file is not None:
+                break
+
+        if jar_file is None or chosen is None:
+            raise RuntimeError("Modrinth に Extension JAR が見つかりません。")
+
+        ver_num = str(chosen.get("version_number") or "latest")
+        sha512 = (jar_file.get("hashes") or {}).get("sha512", "")
+        print(f"[DL] MCXboxBroadcast Extension ({ver_num}) を Modrinth からダウンロード＆SHA-512検証中...")
+        download_jar(
+            jar_file["url"],
+            dest_path,
+            expected_hash=sha512,
+            hash_algo="sha512",
+            min_bytes=1_000_000,
+        )
+        ver_str = f"MCXboxBroadcast {ver_num} (Modrinth)"
+        with open(ver_file, "w", encoding="utf-8") as f:
+            f.write(ver_str + "\n")
+        print(f"[OK] {ver_str} インストール完了！")
+        return ver_str
+    except Exception as mr_err:
+        raise RuntimeError(f"MCXboxBroadcast のダウンロードに失敗しました (GitHub: {gh_err} / Modrinth: {mr_err})")
+
+
 def main():
+    if len(sys.argv) >= 3 and sys.argv[1] == "--mcxbox-only":
+        download_mcxboxbroadcast(sys.argv[2])
+        return
+
     if len(sys.argv) < 4:
-        print("Usage: mc-download-core.py <mc_dir> <purpur|paper> <version|latest> [install_extras:true|false]", file=sys.stderr)
+        print(
+            "Usage: mc-download-core.py <mc_dir> <purpur|paper> <version|latest> [install_extras:true|false] [install_mcxbox:true|false]\n"
+            "       mc-download-core.py --mcxbox-only <mc_dir>",
+            file=sys.stderr,
+        )
         sys.exit(1)
 
     mc_dir = sys.argv[1]
     req_engine = sys.argv[2].lower()
     req_ver = sys.argv[3]
     install_extras = (sys.argv[4].lower() == "true") if len(sys.argv) > 4 else True
+    install_mcxbox = (sys.argv[5].lower() == "true") if len(sys.argv) > 5 else False
     plugins_dir = os.path.join(mc_dir, "plugins")
     os.makedirs(plugins_dir, exist_ok=True)
 
@@ -426,6 +539,13 @@ def main():
         download_modrinth_plugin("chunky", "Chunky.jar", plugins_dir, ver)
         download_modrinth_plugin("viaversion", "ViaVersion.jar", plugins_dir, ver)
 
+    # オプション: Switch / Switch 2 フレンド欄1タップ参加拡張 (MCXboxBroadcast)
+    if install_mcxbox:
+        try:
+            download_mcxboxbroadcast(mc_dir)
+        except Exception as e:
+            print(f"[WARN] MCXboxBroadcast 導入スキップ: {e}", file=sys.stderr)
+
 
 if __name__ == "__main__":
     main()
@@ -437,7 +557,11 @@ chmod +x /usr/local/bin/mc-download-core.py
 # ------------------------------------------------------------------------------
 cat >/usr/local/bin/mc-tune-configs.py <<'PYEOF'
 #!/usr/bin/env python3
-"""Paper / Purpur / Pufferfish / GeyserMC 設定ファイルの安全インデント保持チューナー"""
+"""
+Paper / Purpur / GeyserMC (NetherNet 2.12.x) / MCXboxBroadcast 設定ファイルの
+安全インデント・コメント保持チューナー
+"""
+import ipaddress
 import os
 import re
 import sys
@@ -472,7 +596,123 @@ def patch_key(path: str, key: str, new_value: str) -> bool:
     return changed
 
 
-def tune_all(mc_dir: str) -> bool:
+def patch_nested_key(path: str, section_path: tuple[str, ...], key: str, new_value: str) -> bool:
+    """階層パス (例: ('friend-sync', 'expiry')) に一致する YAML キーのみを安全に置換"""
+    if not os.path.exists(path):
+        return False
+    with open(path, encoding="utf-8") as f:
+        lines = f.readlines()
+
+    key_re = re.compile(r"^(\s*)([A-Za-z0-9_-]+):(\s*)([^#\n]*?)(\s*(?:#.*)?\n?)$")
+    stack: list[tuple[int, str]] = []
+    target_path = list(section_path)
+    changed = False
+    out = []
+
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or stripped.startswith("- "):
+            out.append(line)
+            continue
+
+        m = key_re.match(line)
+        if not m:
+            out.append(line)
+            continue
+
+        indent = len(m.group(1))
+        k = m.group(2)
+        val = m.group(4).strip()
+
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+
+        cur_path = [name for _, name in stack]
+        if cur_path == target_path and k == key:
+            if val != new_value:
+                sep = m.group(3) if m.group(3) else " "
+                ending = m.group(5)
+                if not ending.endswith("\n"):
+                    ending += "\n"
+                out.append(f"{m.group(1)}{k}:{sep}{new_value}{ending}")
+                changed = True
+                continue
+        if val == "":
+            stack.append((indent, k))
+        out.append(line)
+
+    if changed:
+        with open(path, "w", encoding="utf-8") as f:
+            f.writelines(out)
+    return changed
+
+
+def patch_yaml_list(path: str, key: str, values: list[str]) -> bool:
+    """YAML のリストキー (空 [] / インライン配列 / 複数行 - item 形式すべて対応) を安全置換"""
+    if not os.path.exists(path):
+        return False
+    with open(path, encoding="utf-8") as f:
+        lines = f.readlines()
+
+    pat = re.compile(rf"^(\s*){re.escape(key)}:\s*([^#\n]*?)(\s*(?:#.*)?\n?)$")
+    desired_inline = "[" + ", ".join(f'"{v}"' for v in values) + "]"
+    changed = False
+    out = []
+    i = 0
+    n = len(lines)
+
+    while i < n:
+        line = lines[i]
+        m = pat.match(line)
+        if m:
+            indent = m.group(1)
+            cur_inline = m.group(2).strip()
+            ending = m.group(3)
+            if not ending.endswith("\n"):
+                ending += "\n"
+
+            # 複数行ブロックリスト (- item) の後続要素を回収
+            consumed_end = i + 1
+            if cur_inline == "":
+                while consumed_end < n:
+                    nxt = lines[consumed_end]
+                    nxt_strip = nxt.lstrip(" ")
+                    nxt_indent = len(nxt) - len(nxt_strip)
+                    if nxt_strip.startswith("- ") and nxt_indent >= len(indent):
+                        consumed_end += 1
+                    else:
+                        break
+
+            new_line = f"{indent}{key}: {desired_inline}{ending}"
+            orig_chunk = lines[i:consumed_end]
+            if orig_chunk != [new_line]:
+                out.append(new_line)
+                changed = True
+            else:
+                out.extend(orig_chunk)
+            i = consumed_end
+            continue
+
+        out.append(line)
+        i += 1
+
+    if changed:
+        with open(path, "w", encoding="utf-8") as f:
+            f.writelines(out)
+    return changed
+
+
+def is_valid_ip(addr: str) -> bool:
+    if not addr:
+        return False
+    try:
+        ipaddress.ip_address(addr.strip())
+        return True
+    except ValueError:
+        return False
+
+
+def tune_all(mc_dir: str, external_ip: str = "") -> bool:
     any_changed = False
 
     # 1) Paper ワールド設定（バニラ挙動・レッドストーン回路を壊さず高速化）
@@ -494,10 +734,11 @@ def tune_all(mc_dir: str) -> bool:
         print("[TUNE] purpur.yml: use-alternate-keepalive -> true")
         any_changed = True
 
-    # 3) GeyserMC 設定（Floodgate 認証保証 + 統合版オフハンド操作 + 攻撃クールダウン表示 + 低遅延圧縮）
+    # 3) GeyserMC 設定（Floodgate 認証保証 + クールダウン表示 + 低遅延圧縮 + GCE 外部IP NetherNet 通知）
     geyser_cfg = os.path.join(mc_dir, "plugins", "Geyser-Spigot", "config.yml")
     for k, v in (
         ("auth-type", "floodgate"),
+        ("cooldown-type", "crosshair"),
         ("show-cooldown", "title"),
         ("emote-offhand-workaround", "emotes-and-offhand"),
         ("passthrough-motd", "true"),
@@ -507,12 +748,41 @@ def tune_all(mc_dir: str) -> bool:
             print(f"[TUNE] Geyser config.yml: {k} -> {v}")
             any_changed = True
 
+    # GCE 1:1 NAT 環境で WebRTC/NetherNet (Switch & 統合版26.60+) の接続タイムアウトを防ぐため外部IPを直接通知
+    if is_valid_ip(external_ip):
+        if patch_yaml_list(geyser_cfg, "advertise-addresses", [external_ip.strip()]):
+            print(f'[TUNE] Geyser config.yml: advertise-addresses -> ["{external_ip.strip()}"]')
+            any_changed = True
+
+    # 4) MCXboxBroadcast 設定（Switch フレンド欄1タップ参加: フレンド自動承認維持 & 15日自動削除を無効化）
+    mcxbox_cfg = os.path.join(mc_dir, "plugins", "Geyser-Spigot", "extensions", "mcxboxbroadcast", "config.yml")
+    for sec, k, v in (
+        (("session",), "remote-address", "auto"),
+        (("session",), "remote-port", "auto"),
+        (("friend-sync",), "auto-friend", "true"),
+        (("friend-sync",), "initial-invite", "true"),
+        (("friend-sync", "expiry"), "enabled", "false"),
+    ):
+        if patch_nested_key(mcxbox_cfg, sec, k, v):
+            print(f"[TUNE] mcxboxbroadcast/config.yml: {'.'.join(sec)}.{k} -> {v}")
+            any_changed = True
+
     return any_changed
 
 
 def main():
-    mc_dir = sys.argv[1] if len(sys.argv) > 1 else "/opt/minecraft"
-    changed = tune_all(mc_dir)
+    mc_dir = "/opt/minecraft"
+    external_ip = ""
+    args = sys.argv[1:]
+    i = 0
+    while i < len(args):
+        if args[i] == "--external-ip" and i + 1 < len(args):
+            external_ip = args[i + 1]
+            i += 2
+        else:
+            mc_dir = args[i]
+            i += 1
+    changed = tune_all(mc_dir, external_ip=external_ip)
     sys.exit(0 if changed else 2)
 
 
@@ -523,9 +793,12 @@ chmod +x /usr/local/bin/mc-tune-configs.py
 
 # 初回のみサーバー本体 & プラグイン一式をダウンロード
 if [[ ! -f "${MC_DIR}/server.jar" ]] || [[ ! -f "${MC_DIR}/plugins/Geyser-Spigot.jar" ]] || [[ ! -f "${MC_DIR}/plugins/floodgate-spigot.jar" ]]; then
-  /usr/local/bin/mc-download-core.py "$MC_DIR" "$MC_ENGINE" "$MC_VERSION" "$INSTALL_EXTRAS"
+  /usr/local/bin/mc-download-core.py "$MC_DIR" "$MC_ENGINE" "$MC_VERSION" "$INSTALL_EXTRAS" "$INSTALL_MCXBOX"
 else
   echo "[OK] サーバーコア・Geyser・Floodgate は既に配置済みです（更新は mc-update）。"
+  if [[ "$INSTALL_MCXBOX" == "true" ]] && [[ ! -f "${MC_DIR}/plugins/Geyser-Spigot/extensions/MCXboxBroadcastExtension.jar" ]]; then
+    /usr/local/bin/mc-download-core.py --mcxbox-only "$MC_DIR" || true
+  fi
 fi
 
 # ------------------------------------------------------------------------------
@@ -766,12 +1039,19 @@ set -euo pipefail
 [[ $EUID -ne 0 ]] && exec sudo "$0" "$@"
 ENGINE="${1:-purpur}"
 VER="${2:-latest}"
+WITH_MCXBOX="false"
+if [[ -f /opt/minecraft/plugins/Geyser-Spigot/extensions/MCXboxBroadcastExtension.jar ]]; then
+  WITH_MCXBOX="true"
+fi
 echo "[UPDATE] ワールドバックアップ作成中..."
 /usr/local/bin/mc-backup || true
 echo "[UPDATE] サーバーを安全停止中..."
 systemctl stop minecraft || true
-echo "[UPDATE] ${ENGINE} + GeyserMC + Floodgate + Chunky + ViaVersion を更新中 (version=${VER})..."
-/usr/local/bin/mc-download-core.py /opt/minecraft "$ENGINE" "$VER" "true"
+echo "[UPDATE] ${ENGINE} + GeyserMC + Floodgate + Chunky + ViaVersion (MCXboxBroadcast=${WITH_MCXBOX}) を更新中 (version=${VER})..."
+/usr/local/bin/mc-download-core.py /opt/minecraft "$ENGINE" "$VER" "true" "$WITH_MCXBOX"
+EXT_IP=$(curl -fsS --max-time 3 -H "Metadata-Flavor: Google" \
+  "http://metadata.google.internal/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip" 2>/dev/null || true)
+/usr/local/bin/mc-tune-configs.py /opt/minecraft --external-ip "$EXT_IP" || true
 chown -R minecraft:minecraft /opt/minecraft
 echo "[UPDATE] サーバーを再起動中..."
 systemctl start minecraft
@@ -1056,6 +1336,307 @@ if __name__ == "__main__":
 PYEOF
 chmod +x /usr/local/bin/mc-watchdog.py
 
+cat >/usr/local/bin/mc-watch-xbox-auth.py <<'PYEOF'
+#!/usr/bin/env python3
+"""
+MCXboxBroadcast (Switch / Switch 2 フレンド欄参加) の Xbox Live デバイスコード認証と
+セッション確立を /opt/minecraft/logs/latest.log からリアルタイム監視するヘルパー
+（Paper/Purpur 再起動時のログローテーション・inode 変更にも対応）
+"""
+import os
+import re
+import sys
+import time
+
+RE_DEVICE_CODE = re.compile(
+    r"open the page\s+(https?://\S+)\s+and enter the code\s+([A-Z0-9-]+)",
+    re.IGNORECASE,
+)
+RE_AUTH_OK = re.compile(r"Successfully authenticated as\s+(.+?)\s+\((\d+)\)")
+RE_SESSION_OK = re.compile(r"Creation of Xbox LIVE session was successful!")
+RE_NETHERNET_OK = re.compile(r"NetherNet signaling started on ID:\s*(\S+)")
+RE_PRIVACY_WARN = re.compile(r"SharePresence|Others can see if you're online|Only Me", re.IGNORECASE)
+RE_AGE_CHECK = re.compile(r"requiring age verification", re.IGNORECASE)
+RE_INVALID_GRANT = re.compile(r"invalid_grant", re.IGNORECASE)
+
+
+def watch_log(
+    log_path: str,
+    prev_inode: int = 0,
+    prev_size: int = 0,
+    timeout_sec: int = 300,
+    gamertag_out: str = "",
+    poll_interval: float = 0.5,
+) -> int:
+    deadline = time.time() + timeout_sec
+    cur_inode = prev_inode
+    offset = prev_size
+    rotated = False
+    code_shown = False
+    last_code = ""
+    gamertag = ""
+    privacy_warned = False
+    last_heartbeat = time.time()
+
+    while time.time() < deadline:
+        if not os.path.exists(log_path):
+            time.sleep(poll_interval)
+            continue
+
+        try:
+            st = os.stat(log_path)
+        except OSError:
+            time.sleep(poll_interval)
+            continue
+
+        # Paper/Purpur 再起動によるログローテーション (inode 変更またはファイル縮小) を検知
+        if prev_inode > 0 and not rotated:
+            if st.st_ino != prev_inode or st.st_size < prev_size:
+                rotated = True
+                cur_inode = st.st_ino
+                offset = 0
+        elif cur_inode != st.st_ino or st.st_size < offset:
+            cur_inode = st.st_ino
+            offset = 0
+
+        if st.st_size > offset:
+            try:
+                with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+                    f.seek(offset)
+                    chunk = f.read()
+                    offset = f.tell()
+            except OSError:
+                time.sleep(poll_interval)
+                continue
+
+            for line in chunk.splitlines():
+                m_code = RE_DEVICE_CODE.search(line)
+                if m_code:
+                    url, code = m_code.group(1), m_code.group(2)
+                    if code != last_code:
+                        last_code = code
+                        code_shown = True
+                        print("", flush=True)
+                        print("================================================================", flush=True)
+                        print(" 🔐 Xbox Live サブアカウント認証が必要です (Switch フレンド配信用)", flush=True)
+                        print("================================================================", flush=True)
+                        print(f"  1. スマホや PC のブラウザで開く : {url}", flush=True)
+                        print(f"  2. 表示されたコードを入力       : {code}", flush=True)
+                        print("  3. 【重要】Switch 配信専用の無料サブ Microsoft / Xbox アカウントで", flush=True)
+                        print("     ログインしてください（※メインアカウントは使用しないでください）", flush=True)
+                        print("     ※「パスワードレス」で失敗する場合はパスワードでログインしてください", flush=True)
+                        print("================================================================", flush=True)
+                        print("  ... ブラウザでのログイン完了を自動待機しています ...", flush=True)
+
+                m_auth = RE_AUTH_OK.search(line)
+                if m_auth:
+                    gamertag = m_auth.group(1).strip()
+                    if gamertag_out:
+                        try:
+                            os.makedirs(os.path.dirname(gamertag_out), exist_ok=True)
+                            with open(gamertag_out, "w", encoding="utf-8") as gf:
+                                gf.write(gamertag + "\n")
+                        except OSError:
+                            pass
+                    print(f"✅ Xbox Live 認証成功！ Bot ゲーマータグ: {gamertag}", flush=True)
+
+                if RE_PRIVACY_WARN.search(line) and not privacy_warned:
+                    privacy_warned = True
+                    print("⚠️  [注意] サブアカウントのオンライン公開設定が「自分のみ」になっています！", flush=True)
+                    print("   https://www.xbox.com/user/settings/privacy-and-safety を開き、", flush=True)
+                    print("   「他のユーザーがオンライン状態を確認できる」を「フレンド」または「全員」に変更してください。", flush=True)
+
+                if RE_AGE_CHECK.search(line):
+                    print("❌ Xbox アカウントの年齢確認が必要です。", flush=True)
+                    print("   ブラウザで https://www.xbox.com にサブアカウントでログインし、年齢確認を完了してから", flush=True)
+                    print("   もう一度 `bash mc-gce.sh setup-switch` を実行してください。", flush=True)
+                    return 2
+
+                if RE_INVALID_GRANT.search(line):
+                    print("⚠️  認証トークンエラー (invalid_grant) を検知しました。", flush=True)
+                    print("   パスキー/パスワードレスではなく、メールアドレス＋パスワードでサインインしてください。", flush=True)
+
+                if RE_NETHERNET_OK.search(line):
+                    m_nn = RE_NETHERNET_OK.search(line)
+                    print(f"✅ NetherNet リレー待機開始 (ID: {m_nn.group(1)})", flush=True)
+
+                if RE_SESSION_OK.search(line):
+                    print("", flush=True)
+                    print("================================================================", flush=True)
+                    print(" 🎉 Switch / Switch 2 フレンド欄 1タップ参加の準備が完了しました！", flush=True)
+                    print("================================================================", flush=True)
+                    if gamertag:
+                        print(f"  🤖 Bot ゲーマータグ : {gamertag}", flush=True)
+                    print("  [Switch / Switch 2 での参加手順 (初回のみフレンド追加)]", flush=True)
+                    print("    1. マイクラを起動 →「遊ぶ」→「ソーシャル（フレンド）」", flush=True)
+                    if gamertag:
+                        print(f"    2.「フレンドを追加」で 「{gamertag}」 を検索して追加", flush=True)
+                    else:
+                        print("    2.「フレンドを追加」で認証したサブアカウントのゲーマータグを検索して追加", flush=True)
+                    print("    3. 数十秒以内に自動でフレンド承認＆招待が届きます", flush=True)
+                    print("    4.「遊ぶ」→「ワールド / フレンド」欄に出るサーバーを 1タップで参加！", flush=True)
+                    print("  ※ 次回以降は起動するたびに自動でフレンド欄に表示されます（IP入力・DNS変更不要）", flush=True)
+                    print("================================================================", flush=True)
+                    return 0
+
+        if time.time() - last_heartbeat >= 10:
+            last_heartbeat = time.time()
+            if code_shown:
+                print("  ... ブラウザでの Xbox ログイン完了を待機中 ...", flush=True)
+            else:
+                print("  ... サーバー＆MCXboxBroadcast の起動を待機中 ...", flush=True)
+
+        time.sleep(poll_interval)
+
+    print("⏱️  タイムアウトしました（認証コード入力待ち、またはサーバー起動中の可能性があります）。", flush=True)
+    print("   状態確認: bash mc-gce.sh setup-switch --status  /  ログ: bash mc-gce.sh console", flush=True)
+    return 1
+
+
+def main():
+    if len(sys.argv) < 2:
+        print("Usage: mc-watch-xbox-auth.py <log_path> [prev_inode] [prev_size] [timeout_sec] [gamertag_out]", file=sys.stderr)
+        sys.exit(1)
+    log_path = sys.argv[1]
+    prev_inode = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+    prev_size = int(sys.argv[3]) if len(sys.argv) > 3 else 0
+    timeout_sec = int(sys.argv[4]) if len(sys.argv) > 4 else 300
+    gamertag_out = sys.argv[5] if len(sys.argv) > 5 else ""
+    sys.exit(watch_log(log_path, prev_inode, prev_size, timeout_sec, gamertag_out))
+
+
+if __name__ == "__main__":
+    main()
+PYEOF
+chmod +x /usr/local/bin/mc-watch-xbox-auth.py
+
+cat >/usr/local/bin/mc-setup-switch <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $EUID -ne 0 ]] && exec sudo "$0" "$@"
+
+MC_DIR="/opt/minecraft"
+EXT_DIR="${MC_DIR}/plugins/Geyser-Spigot/extensions"
+EXT_JAR="${EXT_DIR}/MCXboxBroadcastExtension.jar"
+DATA_DIR="${EXT_DIR}/mcxboxbroadcast"
+CACHE_JSON="${DATA_DIR}/cache.json"
+GAMERTAG_FILE="${DATA_DIR}/.gamertag"
+VER_FILE="${EXT_DIR}/.mcxbox_version"
+LOG_PATH="${MC_DIR}/logs/latest.log"
+
+MODE="setup"
+WAIT_AUTH="true"
+for arg in "$@"; do
+  case "$arg" in
+    --status) MODE="status" ;;
+    --reauth) MODE="reauth" ;;
+    --disable) MODE="disable" ;;
+    --no-wait) WAIT_AUTH="false" ;;
+    -h|--help)
+      echo "使い方: mc-setup-switch [--status|--reauth|--disable|--no-wait]"
+      exit 0
+      ;;
+    *)
+      echo "[ERROR] 不明なオプション: $arg" >&2
+      exit 1
+      ;;
+  esac
+done
+
+show_switch_status() {
+  echo "================================================================"
+  echo " 🎮 Switch / Switch 2 フレンド配信 (MCXboxBroadcast) ステータス"
+  echo "================================================================"
+  if [[ -f "$EXT_JAR" ]]; then
+    local ver tag sess
+    ver=$(cat "$VER_FILE" 2>/dev/null || echo "導入済み")
+    tag=$(cat "$GAMERTAG_FILE" 2>/dev/null || echo "(未記録)")
+    echo "  拡張機能        : 有効 (${ver})"
+    echo "  認証キャッシュ  : $([[ -f "$CACHE_JSON" ]] && echo '保存済み (再起動後も自動ログイン)' || echo '未認証')"
+    echo "  Bot ゲーマータグ: ${tag}"
+    if [[ -f "$LOG_PATH" ]] && grep -q "Creation of Xbox LIVE session was successful!" "$LOG_PATH" 2>/dev/null; then
+      sess="🟢 Xbox Live セッション配信中"
+    elif [[ -f "$LOG_PATH" ]] && grep -q "open the page" "$LOG_PATH" 2>/dev/null; then
+      sess="🟡 ブラウザ認証コード待ち (最新ログを確認してください)"
+    else
+      sess="⚪ 未起動または初期化中"
+    fi
+    echo "  配信ステータス  : ${sess}"
+  else
+    echo "  拡張機能        : 未導入"
+    echo "  導入コマンド    : bash mc-gce.sh setup-switch"
+  fi
+  echo "================================================================"
+}
+
+if [[ "$MODE" == "status" ]]; then
+  show_switch_status
+  exit 0
+fi
+
+if [[ "$MODE" == "disable" ]]; then
+  echo "[SWITCH] MCXboxBroadcast を無効化しています..."
+  systemctl stop minecraft || true
+  rm -f "$EXT_JAR" "$VER_FILE"
+  systemctl start minecraft
+  echo "[OK] MCXboxBroadcast を無効化し、サーバーを再起動しました。"
+  exit 0
+fi
+
+if [[ ! -f "${MC_DIR}/plugins/Geyser-Spigot.jar" ]]; then
+  echo "[ERROR] Geyser-Spigot.jar が見つかりません。先に初期構築を完了してください。" >&2
+  exit 1
+fi
+
+echo "================================================================"
+echo " 🎮 Nintendo Switch / Switch 2 フレンド欄 1タップ参加セットアップ"
+echo "================================================================"
+echo "  ※ 必ずメインアカウントではなく、Switch 接続専用の"
+echo "    【無料サブ Microsoft / Xbox アカウント】を用意してください。"
+echo "================================================================"
+
+echo "[STEP 1/3] MCXboxBroadcast Extension 最新版を取得・検証中..."
+/usr/local/bin/mc-download-core.py --mcxbox-only "$MC_DIR"
+
+if [[ "$MODE" == "reauth" ]]; then
+  echo "[INFO] 既存の Xbox 認証キャッシュを削除して再認証します..."
+  rm -f "$CACHE_JSON" "$GAMERTAG_FILE"
+fi
+
+echo "[STEP 2/3] GeyserMC (NetherNet 外部IP) & MCXboxBroadcast 設定を最適化中..."
+CUR_EXT_IP=$(curl -fsS --max-time 3 -H "Metadata-Flavor: Google" \
+  "http://metadata.google.internal/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip" 2>/dev/null || true)
+/usr/local/bin/mc-tune-configs.py "$MC_DIR" --external-ip "$CUR_EXT_IP" || true
+chown -R minecraft:minecraft "${MC_DIR}/plugins/Geyser-Spigot"
+
+PREV_INODE=0
+PREV_SIZE=0
+if [[ -f "$LOG_PATH" ]]; then
+  PREV_INODE=$(stat -c '%i' "$LOG_PATH" 2>/dev/null || echo 0)
+  PREV_SIZE=$(stat -c '%s' "$LOG_PATH" 2>/dev/null || echo 0)
+fi
+
+echo "[STEP 3/3] Minecraft サーバーを再起動して Xbox Live 認証を開始中..."
+systemctl restart minecraft
+
+if [[ "$WAIT_AUTH" != "true" ]]; then
+  echo "[OK] 再起動しました。認証状態は 'bash mc-gce.sh setup-switch --status' で確認できます。"
+  exit 0
+fi
+
+RC=0
+/usr/local/bin/mc-watch-xbox-auth.py "$LOG_PATH" "$PREV_INODE" "$PREV_SIZE" 300 "$GAMERTAG_FILE" || RC=$?
+
+# 初回起動で生成された mcxboxbroadcast/config.yml にフレンド自動削除無効化パッチを適用
+if [[ -f "${DATA_DIR}/config.yml" ]]; then
+  /usr/local/bin/mc-tune-configs.py "$MC_DIR" --external-ip "$CUR_EXT_IP" || true
+  chown -R minecraft:minecraft "$DATA_DIR" || true
+fi
+
+exit "$RC"
+EOF
+chmod +x /usr/local/bin/mc-setup-switch
+
 cat >/usr/local/bin/mc-status <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -1077,6 +1658,18 @@ else
   REM_STR="まもなく停止"
 fi
 
+SWITCH_STR="未導入 (導入: bash mc-gce.sh setup-switch)"
+if [[ -f /opt/minecraft/plugins/Geyser-Spigot/extensions/MCXboxBroadcastExtension.jar ]]; then
+  BOT_TAG=$(cat /opt/minecraft/plugins/Geyser-Spigot/extensions/mcxboxbroadcast/.gamertag 2>/dev/null || true)
+  if [[ -f /opt/minecraft/logs/latest.log ]] && grep -q "Creation of Xbox LIVE session was successful!" /opt/minecraft/logs/latest.log 2>/dev/null; then
+    SWITCH_STR="🟢 配信中${BOT_TAG:+ (Bot: ${BOT_TAG})}"
+  elif [[ -f /opt/minecraft/plugins/Geyser-Spigot/extensions/mcxboxbroadcast/cache.json ]]; then
+    SWITCH_STR="🟡 認証済み/起動待機${BOT_TAG:+ (Bot: ${BOT_TAG})}"
+  else
+    SWITCH_STR="🟡 未認証 (bash mc-gce.sh setup-switch を実行)"
+  fi
+fi
+
 echo "================================================================"
 echo " 🎮 Google Cloud Hyper Minecraft Server ステータス"
 echo "================================================================"
@@ -1087,6 +1680,7 @@ echo "  サーバー基盤    : ${SRV_VER}"
 echo "  サービス状態    : ${SVC_STATE}"
 echo "  オンライン人数  : ${ONLINE} (Java + 統合版 合計)"
 echo "  自動停止残り    : ${REM_STR}"
+echo "  Switch フレンド : ${SWITCH_STR}"
 echo "----------------------------------------------------------------"
 echo "  ☕ Java版 接続先 : ${EXT_IP}:25565"
 echo "  📱 統合版 接続先 : アドレス ${EXT_IP}  /  ポート 19132"
@@ -1160,6 +1754,12 @@ else
   echo "0" >"${STATE_DIR}/deadline_epoch"
 fi
 
+# 2回目以降の起動時は、毎回起動前に最新の GCE 外部IP を Geyser NetherNet advertise-addresses に同期
+CUR_EXT_IP="$(get_external_ip)"
+if [[ -f "${MC_DIR}/plugins/Geyser-Spigot/config.yml" ]]; then
+  /usr/local/bin/mc-tune-configs.py "$MC_DIR" --external-ip "$CUR_EXT_IP" || true
+fi
+
 chown -R "${MC_USER}:${MC_USER}" "$MC_DIR"
 
 # 既存ワールドがあれば起動前に自動バックアップ
@@ -1173,9 +1773,9 @@ systemctl restart minecraft.service
 systemctl restart mc-watchdog.timer
 
 # ------------------------------------------------------------------------------
-# 12. 初回生成後の Paper/Purpur/GeyserMC 本気チューニング適用
+# 12. 初回生成後の Paper/Purpur/GeyserMC/MCXboxBroadcast 本気チューニング適用
 # ------------------------------------------------------------------------------
-if [[ ! -f "${MC_DIR}/.hyper_tuned_v2" ]]; then
+if [[ ! -f "${MC_DIR}/.hyper_tuned_v3" ]]; then
   echo "[STEP] 初期設定ファイル生成を待機中 (Paper/Purpur & GeyserMC)..."
   GEYSER_CFG="${MC_DIR}/plugins/Geyser-Spigot/config.yml"
   PAPER_WORLD_CFG="${MC_DIR}/config/paper-world-defaults.yml"
@@ -1186,14 +1786,15 @@ if [[ ! -f "${MC_DIR}/.hyper_tuned_v2" ]]; then
     sleep 2
   done
 
-  if /usr/local/bin/mc-tune-configs.py "$MC_DIR"; then
+  CUR_EXT_IP="$(get_external_ip)"
+  if /usr/local/bin/mc-tune-configs.py "$MC_DIR" --external-ip "$CUR_EXT_IP"; then
     chown -R "${MC_USER}:${MC_USER}" "$MC_DIR"
     echo "[STEP] 最適チューニングを反映するため Minecraft を優雅再起動中..."
     systemctl restart minecraft.service
   fi
-  touch "${MC_DIR}/.hyper_tuned_v2"
-  chown "${MC_USER}:${MC_USER}" "${MC_DIR}/.hyper_tuned_v2"
+  touch "${MC_DIR}/.hyper_tuned_v3"
+  chown "${MC_USER}:${MC_USER}" "${MC_DIR}/.hyper_tuned_v3"
 fi
 
 /usr/local/bin/mc-status || true
-echo "[$(date -Iseconds)] Hyper Minecraft GCE Startup Script v2 完了！"
+echo "[$(date -Iseconds)] Hyper Minecraft GCE Startup Script v3 完了！"

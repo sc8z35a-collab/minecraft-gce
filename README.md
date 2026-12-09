@@ -60,6 +60,11 @@ Google Cloud の **\$300 無料クレジット（90日間・自動請求なし�
 git clone https://github.com/sc8z35a-collab/minecraft-gce.git && cd minecraft-gce && bash deploy.sh
 ```
 
+> **💡 最初から固定 IP ＆ Switch フレンド配信を有効にして作る場合**
+> ```bash
+> bash deploy.sh --static-ip --switch-friend
+> ```
+>
 > **💡 プロジェクト未設定と表示された場合**
 > ```bash
 > gcloud projects list
@@ -67,19 +72,28 @@ git clone https://github.com/sc8z35a-collab/minecraft-gce.git && cd minecraft-gc
 > bash deploy.sh
 > ```
 
-約 2〜4 分で構築・最適化再起動が完了し、接続用 IP アドレスが表示されます！
+約 2〜4 分で構築・最適化再起動が完了し、接続用 IP アドレスが表示されます！（※新規プロジェクトの初回のみ Step 2 のファイアウォール作成に 1〜3 分かかる場合があります）
 
 ---
 
 ## 🎮 ゲームからの接続方法
 
-デプロイ完了時に表示される `<外部IP>` を使います。
+デプロイ完了時に表示される `<外部IP>` を使います（GeyserMC 2.12+ の **NetherNet 外部IP 通知（`advertise-addresses`）は起動ごとに自動同期** されるため、GCE の 1:1 NAT 環境でもタイムアウトなく接続できます）。
 
 - **☕ Java 版（PC）**：マルチプレイ → サーバーを追加 → **`<外部IP>:25565`**
 - **📱 統合版（スマホ Android/iOS・Windows 統合版）**：遊ぶ → サーバー → サーバーを追加
-  - サーバーアドレス：**`<外部IP>`**
-  - ポート：**`19132`**（※Java アカウント不要！）
-- **🎮 Switch / PlayStation / Xbox**：BedrockConnect（DNS 設定）または BedrockTogether 経由で `<外部IP>` / ポート `19132` を指定（[GeyserMC Console Guide](https://geysermc.org/wiki/geyser/using-geyser-with-consoles/)）。
+  - サーバーアドレス：**`<外部IP>`** / ポート：**`19132`**（※Java アカウント不要！）
+- **🎮 Nintendo Switch / Switch 2（2 つの方法に対応・併用も可）**
+  - **★ 方法①：フレンド欄から毎回 1 タップ参加（`MCXboxBroadcast`・Switch 2 完全対応・IP 入力ゼロ）**
+    ```bash
+    bash mc-gce.sh setup-switch
+    ```
+    画面に出る URL（`https://www.microsoft.com/link`）とコードを使って **専用の無料サブ Microsoft / Xbox アカウント** でログインするだけ。あとは Switch の「ソーシャル（フレンド）」からそのサブアカウントをフレンド追加すれば、毎回「ワールド / フレンド」欄から 1 タップで参加できます（DNS 変更も IP 入力も不要）。
+  - **方法②：DNS 設定（BedrockConnect）＋ GCE 固定 IP**
+    ```bash
+    bash mc-gce.sh static-ip on
+    ```
+    IP を固定化したうえで、Switch の Wi-Fi DNS を **優先 `104.238.130.180` / 代替 `8.8.8.8`** にして完全再起動 → 特集サーバー（The Hive 等）から `<固定IP>` / ポート `19132` を保存すれば次回以降 IP 打ち直し不要で参加できます。
 
 ---
 
@@ -93,22 +107,24 @@ cd ~/minecraft-gce
 | --- | --- |
 | `bash mc-gce.sh start` | 遊ぶときに起動（2回目以降は 20〜40 秒で起動＆接続 IP 表示） |
 | `bash mc-gce.sh stop` | 遊び終わったらワールド保存＆VM 停止（課金ストップ） |
+| `bash mc-gce.sh setup-switch` | **Switch / Switch 2 フレンド欄 1 タップ参加（MCXboxBroadcast）を自動導入＆認証**（`--status` / `--reauth` / `--disable` 対応） |
+| `bash mc-gce.sh static-ip on` | **GCE 固定外部 IP を有効化（稼働中は無停止昇格）**（`off` で解放 / `status` で確認） |
 | `bash mc-gce.sh bench` | **実機 CPU モデル・AVX-512・THP・BBR・Spark TPS を一括診断** |
 | `bash mc-gce.sh pregen 2000` | Chunky でスポーン周辺半径 2,000 ブロックを事前生成（探索ラグゼロ化） |
 | `bash mc-gce.sh op <名前>` | Java 版プレイヤーへ OP 権限付与 |
 | `bash mc-gce.sh op-bedrock <タグ>` | 統合版プレイヤーへ OP 権限付与（`.` を自動補完） |
 | `bash mc-gce.sh extend 60` | 自動停止タイマーを 60 分延長（`off` で最大時間制限を解除） |
-| `bash mc-gce.sh status` | オンライン人数・実 CPU・残り時間・IP を確認 |
+| `bash mc-gce.sh status` | オンライン人数・実 CPU・Switch 配信状態・残り時間・IP を確認 |
 | `bash mc-gce.sh console` | リアルタイムコンソールに接続（`Ctrl+B` → `D` で安全に抜ける） |
-| `bash mc-gce.sh update` | Purpur / Geyser / Floodgate / Chunky / ViaVersion を一括更新 |
+| `bash mc-gce.sh update` | Purpur / Geyser / Floodgate / Chunky / ViaVersion / MCXboxBroadcast を一括更新 |
 | `bash mc-gce.sh download-world` | ワールドバックアップを手元へダウンロード（90 日満了前の退避に最適） |
-| `bash mc-gce.sh destroy` | VM・ディスク・ファイアウォールを完全削除（以降の課金 0 円） |
+| `bash mc-gce.sh destroy` | VM・ディスク・ファイアウォール・固定 IP を完全削除（以降の課金 0 円） |
 
 ---
 
-## 💰 \$300 クレジット消費の目安
+## 💰 \$300 クレジット消費と有効期限の目安
 
 - `c4d-standard-8`（東京オンデマンド）＋ Hyperdisk 40GB (10,000 IOPS)：稼働中 **約 \$0.54/時間（約 80 円）**
   - 毎日 1 時間プレイ × 90 日間 ＝ **約 \$49**（\$300 無料クレジットの **約 16%** で余裕！）
-- 停止中の保管コスト：ディスク分のみで月 約 \$4〜\$6 程度（遊ばなくなったら `bash mc-gce.sh destroy` で完全 0 円）。
-- 無料トライアルのままなら**自動請求は一切ありません**。90 日終了前に `bash mc-gce.sh download-world` でワールドを退避しておけば安心です。
+- 停止中の保管コスト：ディスク分で月 約 \$4〜\$6 程度（固定 IP 有効化時は追加で月 約 \$7 程度。いずれも \$300 クレジットから消化され、`bash mc-gce.sh destroy` で完全 0 円）。
+- **有効期限と自動課金なし**：無料トライアル登録日から **90 日経過** または **\$300 使い切り** の早い方で終了し、無料トライアルのままなら**自動請求は一切ありません**（終了後は 30 日間の復旧猶予ののちにリソースが削除されるため、終了前に `bash mc-gce.sh download-world` でワールドを退避しておけば安心です）。

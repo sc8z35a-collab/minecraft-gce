@@ -37,6 +37,8 @@ MC_MOTD="GCE Hyper Minecraft [Java + Bedrock]"
 MC_SEED=""
 MC_WHITELIST="false"
 INSTALL_EXTRAS="true"
+USE_STATIC_IP="false"
+ENABLE_SWITCH_FRIEND="false"
 WAIT_READY="true"
 ACCEPT_EULA="false"
 FIREWALL_RULE="allow-minecraft-java-bedrock"
@@ -56,6 +58,8 @@ usage() {
   --disk-size <SIZE>         ディスク容量 (既定: 40GB)
   --disk-iops <N>            Hyperdisk Balanced IOPS (既定: 10000 / 3000で無料ベースライン)
   --disk-throughput <MB/s>   Hyperdisk Balanced スループット (既定: 500 / 140で無料ベースライン)
+  --static-ip                GCE 固定外部 IP を自動予約して割り当て (再起動しても IP が不変・BedrockConnect 最適)
+  --switch-friend            MCXboxBroadcast (Switch/Switch 2 フレンド欄1タップ参加拡張) も初期導入
   --spot                     Spot VM で作成（約40〜70%安いが稀に強制停止の可能性あり）
   --on-demand                標準オンデマンド VM で作成（既定・中断ゼロで完全安定）
   --engine <purpur|paper>    サーバーコア (既定: purpur = Paper+SIMD/DAB最速コア、失敗時Paper自動切替)
@@ -87,6 +91,8 @@ while [[ $# -gt 0 ]]; do
     --disk-size) DISK_SIZE="$2"; shift 2 ;;
     --disk-iops) DISK_IOPS="$2"; shift 2 ;;
     --disk-throughput) DISK_THROUGHPUT="$2"; shift 2 ;;
+    --static-ip) USE_STATIC_IP="true"; shift ;;
+    --switch-friend) ENABLE_SWITCH_FRIEND="true"; shift ;;
     --spot) PROVISIONING="SPOT"; shift ;;
     --on-demand) PROVISIONING="STANDARD"; shift ;;
     --engine) MC_ENGINE="$2"; shift 2 ;;
@@ -146,14 +152,25 @@ if [[ -z "$PROJECT_ID" ]] || [[ "$PROJECT_ID" == "(unset)" ]]; then
   exit 1
 fi
 
+if [[ "$ZONE" != "auto" ]]; then
+  TARGET_REGION="${ZONE%-*}"
+else
+  TARGET_REGION="$REGION"
+fi
+STATIC_IP_NAME="${INSTANCE_NAME}-ip"
+STATIC_IP_ADDR=""
+CREATED_STATIC_IP="false"
+
 echo "=================================================================="
-echo " 🚀 Google Cloud 2026最強 Minecraft サーバー構築 (Java + 統合版)"
+echo " 🚀 Google Cloud 2026最強 Minecraft サーバー構築 (Java + 統合版 + Switch)"
 echo "=================================================================="
 echo "  プロジェクト   : ${PROJECT_ID}"
 echo "  インスタンス名 : ${INSTANCE_NAME}"
-echo "  リージョン/ゾーン: ${ZONE} (東京 ${REGION})"
+echo "  リージョン/ゾーン: ${ZONE} (${TARGET_REGION})"
 echo "  マシン選択     : ${MACHINE_TYPE} (第1候補: c4d-standard-8 AMD Zen 5 4.1GHz)"
 echo "  ストレージ     : Hyperdisk Balanced ${DISK_SIZE} (${DISK_IOPS} IOPS / ${DISK_THROUGHPUT} MB/s)"
+echo "  外部 IP 方式   : $([[ "$USE_STATIC_IP" == "true" ]] && echo "固定IP (${STATIC_IP_NAME})" || echo '可変IP (後から bash mc-gce.sh static-ip on で固定化可)')"
+echo "  Switch 配信    : $([[ "$ENABLE_SWITCH_FRIEND" == "true" ]] && echo 'MCXboxBroadcast 初期導入' || echo '後から bash mc-gce.sh setup-switch で1発導入可')"
 echo "  サーバー構成   : ${MC_ENGINE} (${MC_VERSION}) + GeyserMC + Floodgate + Chunky + ViaVersion"
 echo "  JVM 最適化     : Java 25 LTS + SIMD Vector API + ${MC_GC} + Transparent HugePages"
 echo "  自動停止       : 最大 ${AUTO_STOP_MIN} 分 / 無人 ${IDLE_STOP_MIN} 分"
@@ -165,7 +182,8 @@ gcloud services enable compute.googleapis.com --project="$PROJECT_ID" --quiet
 
 # 2. ファイアウォールルール作成 (Java TCP 25565 + 統合版 UDP/TCP 19132)
 echo "[STEP 2/4] ファイアウォールルール (${FIREWALL_RULE}) を確認・作成中..."
-if ! gcloud compute firewall-rules describe "$FIREWALL_RULE" --project="$PROJECT_ID" >/dev/null 2>&1; then
+echo "  (※新規プロジェクトの初回は Compute Engine / ネットワーク初期化のため 1〜3 分かかる場合があります)"
+if ! gcloud compute firewall-rules describe "$FIREWALL_RULE" --project="$PROJECT_ID" --format='value(name)' >/dev/null 2>&1; then
   gcloud compute firewall-rules create "$FIREWALL_RULE" \
     --project="$PROJECT_ID" \
     --direction=INGRESS \
@@ -175,12 +193,45 @@ if ! gcloud compute firewall-rules describe "$FIREWALL_RULE" --project="$PROJECT
     --rules=tcp:25565,udp:19132,tcp:19132 \
     --source-ranges=0.0.0.0/0 \
     --target-tags=minecraft-server \
-    --description="Allow Minecraft Java (TCP 25565) and Bedrock/Geyser (UDP+TCP 19132)" \
+    --description="Allow Minecraft Java (TCP 25565) and Bedrock/Geyser NetherNet (UDP+TCP 19132)" \
     --quiet
-  echo "[OK] ファイアウォール開放完了: TCP 25565 (Java) / UDP+TCP 19132 (統合版)"
+  echo "[OK] ファイアウォール開放完了: TCP 25565 (Java) / UDP+TCP 19132 (統合版・Switch)"
 else
   echo "[OK] ファイアウォールルール ${FIREWALL_RULE} は既に存在します。"
 fi
+
+# 2.5 固定 IP 予約 (--static-ip 指定時)
+ensure_static_ip() {
+  if [[ "$USE_STATIC_IP" != "true" ]]; then
+    return 0
+  fi
+  echo "[IP] リージョン ${TARGET_REGION} に固定外部 IP (${STATIC_IP_NAME}) を確認・予約中..."
+  STATIC_IP_ADDR=$(gcloud compute addresses describe "$STATIC_IP_NAME" \
+    --project="$PROJECT_ID" --region="$TARGET_REGION" \
+    --format='value(address)' 2>/dev/null || true)
+  if [[ -n "$STATIC_IP_ADDR" ]]; then
+    echo "[OK] 既存の固定 IP を再利用します: ${STATIC_IP_ADDR} (${STATIC_IP_NAME})"
+  else
+    gcloud compute addresses create "$STATIC_IP_NAME" \
+      --project="$PROJECT_ID" \
+      --region="$TARGET_REGION" \
+      --network-tier=PREMIUM \
+      --quiet
+    CREATED_STATIC_IP="true"
+    STATIC_IP_ADDR=$(gcloud compute addresses describe "$STATIC_IP_NAME" \
+      --project="$PROJECT_ID" --region="$TARGET_REGION" \
+      --format='value(address)')
+    echo "[OK] 固定外部 IP を予約しました: ${STATIC_IP_ADDR} (${STATIC_IP_NAME})"
+  fi
+}
+
+cleanup_unused_static_ip() {
+  if [[ "$CREATED_STATIC_IP" == "true" ]]; then
+    echo "[CLEANUP] VM 作成失敗のため、予約した固定 IP (${STATIC_IP_NAME}) を自動解放します..." >&2
+    gcloud compute addresses delete "$STATIC_IP_NAME" \
+      --project="$PROJECT_ID" --region="$TARGET_REGION" --quiet >/dev/null 2>&1 || true
+  fi
+}
 
 # 3. ディスクタイプ自動判定 & VM 作成ロジック
 disk_type_for_machine() {
@@ -213,6 +264,9 @@ run_create_vm() {
   if [[ -n "$min_cpu" ]]; then
     extra_args+=("--min-cpu-platform=${min_cpu}")
   fi
+  if [[ -n "$STATIC_IP_ADDR" ]]; then
+    extra_args+=("--address=${STATIC_IP_ADDR}")
+  fi
   if [[ "$dt" == "hyperdisk-balanced" ]] && [[ "$use_boost_iops" == "true" ]]; then
     extra_args+=(
       "--boot-disk-provisioned-iops=${DISK_IOPS}"
@@ -220,7 +274,7 @@ run_create_vm() {
     )
   fi
 
-  local meta="^@^mc-engine=${MC_ENGINE}@mc-version=${MC_VERSION}@mc-memory=${MC_MEMORY}@mc-gc=${MC_GC}@auto-stop-min=${AUTO_STOP_MIN}@idle-stop-min=${IDLE_STOP_MIN}@view-distance=${VIEW_DISTANCE}@sim-distance=${SIM_DISTANCE}@mc-difficulty=${MC_DIFFICULTY}@mc-gamemode=${MC_GAMEMODE}@mc-max-players=${MC_MAX_PLAYERS}@mc-motd=${MC_MOTD}@mc-seed=${MC_SEED}@mc-whitelist=${MC_WHITELIST}@install-extras=${INSTALL_EXTRAS}@mc-eula=true"
+  local meta="^@^mc-engine=${MC_ENGINE}@mc-version=${MC_VERSION}@mc-memory=${MC_MEMORY}@mc-gc=${MC_GC}@auto-stop-min=${AUTO_STOP_MIN}@idle-stop-min=${IDLE_STOP_MIN}@view-distance=${VIEW_DISTANCE}@sim-distance=${SIM_DISTANCE}@mc-difficulty=${MC_DIFFICULTY}@mc-gamemode=${MC_GAMEMODE}@mc-max-players=${MC_MAX_PLAYERS}@mc-motd=${MC_MOTD}@mc-seed=${MC_SEED}@mc-whitelist=${MC_WHITELIST}@install-extras=${INSTALL_EXTRAS}@install-mcxbox=${ENABLE_SWITCH_FRIEND}@mc-eula=true"
 
   local cpu_label="${min_cpu:-auto}"
   local iops_label="default"
@@ -273,11 +327,32 @@ SELECTED_ZONE=""
 SELECTED_MACHINE=""
 
 if [[ -n "$EXISTING_ZONE" ]]; then
-  echo "[INFO] 既存の VM (${INSTANCE_NAME} @ ${EXISTING_ZONE}) が見つかりました。起動状態にします..."
-  gcloud compute instances start "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$EXISTING_ZONE" --quiet
+  echo "[INFO] 既存の VM (${INSTANCE_NAME} @ ${EXISTING_ZONE}) が見つかりました。最新スクリプト反映＆起動します..."
   SELECTED_ZONE="$EXISTING_ZONE"
-  SELECTED_MACHINE=$(gcloud compute instances describe "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$EXISTING_ZONE" --format='value(machineType.basename())')
+  TARGET_REGION="${SELECTED_ZONE%-*}"
+  gcloud compute instances add-metadata "$INSTANCE_NAME" \
+    --project="$PROJECT_ID" --zone="$SELECTED_ZONE" \
+    --metadata="install-mcxbox=${ENABLE_SWITCH_FRIEND}" \
+    --metadata-from-file="startup-script=${STARTUP_SCRIPT},shutdown-script=${SHUTDOWN_SCRIPT}" \
+    --quiet || true
+  gcloud compute instances start "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$SELECTED_ZONE" --quiet
+  SELECTED_MACHINE=$(gcloud compute instances describe "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$SELECTED_ZONE" --format='value(machineType.basename())')
+  if [[ "$USE_STATIC_IP" == "true" ]]; then
+    CUR_IP=$(gcloud compute instances describe "$INSTANCE_NAME" \
+      --project="$PROJECT_ID" --zone="$SELECTED_ZONE" \
+      --format='get(networkInterfaces[0].accessConfigs[0].natIP)' 2>/dev/null || true)
+    if ! gcloud compute addresses describe "$STATIC_IP_NAME" --project="$PROJECT_ID" --region="$TARGET_REGION" >/dev/null 2>&1; then
+      if [[ -n "$CUR_IP" ]]; then
+        echo "[IP] 現在の外部 IP (${CUR_IP}) を無停止で固定 IP (${STATIC_IP_NAME}) に昇格中..."
+        gcloud compute addresses create "$STATIC_IP_NAME" \
+          --project="$PROJECT_ID" --region="$TARGET_REGION" \
+          --addresses="$CUR_IP" --network-tier=PREMIUM --quiet
+      fi
+    fi
+  fi
 else
+  ensure_static_ip
+
   if [[ "$ZONE" == "auto" ]]; then
     ZONES=("asia-northeast1-b" "asia-northeast1-c" "asia-northeast1-a")
   else
@@ -309,6 +384,7 @@ else
       done
     done
     if [[ -z "$SELECTED_MACHINE" ]]; then
+      cleanup_unused_static_ip
       echo "[ERROR] すべての候補マシンで VM 作成に失敗しました。プロジェクトの請求アカウント設定・クォータを確認してください。" >&2
       exit 1
     fi
@@ -321,26 +397,36 @@ else
       fi
     done
     if [[ -z "$SELECTED_MACHINE" ]]; then
+      cleanup_unused_static_ip
       echo "[ERROR] 指定マシン (${MACHINE_TYPE}) の作成に失敗しました。" >&2
       exit 1
     fi
   fi
 fi
 
+SELECTED_REGION="${SELECTED_ZONE%-*}"
 EXT_IP=$(gcloud compute instances describe "$INSTANCE_NAME" \
   --project="$PROJECT_ID" \
   --zone="$SELECTED_ZONE" \
   --format='get(networkInterfaces[0].accessConfigs[0].natIP)')
 
+SAVED_STATIC_NAME=""
+if [[ "$USE_STATIC_IP" == "true" ]]; then
+  SAVED_STATIC_NAME="$STATIC_IP_NAME"
+fi
+
 cat >"$CONFIG_OUT" <<EOF
 PROJECT_ID="${PROJECT_ID}"
 INSTANCE_NAME="${INSTANCE_NAME}"
 ZONE="${SELECTED_ZONE}"
+REGION="${SELECTED_REGION}"
 MACHINE_TYPE="${SELECTED_MACHINE}"
 FIREWALL_RULE="${FIREWALL_RULE}"
+STATIC_IP_NAME="${SAVED_STATIC_NAME}"
 EOF
 
-echo "[OK] VM 作成完了! マシン: ${SELECTED_MACHINE} @ ${SELECTED_ZONE} / 外部IP: ${EXT_IP}"
+IP_TAG=$([[ -n "$SAVED_STATIC_NAME" ]] && echo "[固定IP]" || echo "[起動ごとに変化]")
+echo "[OK] VM 作成完了! マシン: ${SELECTED_MACHINE} @ ${SELECTED_ZONE} / 外部IP: ${EXT_IP} ${IP_TAG}"
 
 # 4. 起動完了待機 (初回は Java 25 + Purpur/Paper + Geyser + Floodgate + Chunky + 自動チューニングで 2〜4 分)
 if [[ "$WAIT_READY" == "true" ]]; then
@@ -382,7 +468,7 @@ PYCHK
   done
 
   if [[ "$READY" == "true" ]]; then
-    echo "✅ 超性能 Minecraft サーバー (Java + 統合版) の起動が完了しました！"
+    echo "✅ 超性能 Minecraft サーバー (Java + 統合版 + Switch) の起動が完了しました！"
   else
     echo "⚠️ 5分以内に最終応答を確認できませんでした（まだ初回構築中の可能性があります）。"
     echo "   ログ確認: bash ${SCRIPT_DIR}/mc-gce.sh logs"
@@ -393,13 +479,20 @@ echo ""
 echo "=================================================================="
 echo " 🎮 接続情報 (今すぐプレイできます！)"
 echo "=================================================================="
-echo "  マシンタイプ       : ${SELECTED_MACHINE} (東京 ${SELECTED_ZONE})"
-echo "  ☕ Java版           : ${EXT_IP}:25565"
-echo "  📱 統合版(スマホ/PC): アドレス ${EXT_IP} / ポート 19132"
+echo "  マシンタイプ         : ${SELECTED_MACHINE} (${SELECTED_ZONE})"
+echo "  外部 IP ステータス   : ${EXT_IP} ${IP_TAG}"
+echo "  ☕ Java版             : ${EXT_IP}:25565"
+echo "  📱 統合版(スマホ/PC)  : アドレス ${EXT_IP} / ポート 19132"
 echo "     ※統合版は Java アカウント不要 (Floodgate 自動認証) で参加できます！"
+echo "  🎮 Switch / Switch 2 : 以下のどちらか（両方併用も可！）"
+echo "     ★おすすめ(1タップ): bash ${SCRIPT_DIR}/mc-gce.sh setup-switch"
+echo "     ・DNS方式         : 優先DNS 104.238.130.180 / 代替 8.8.8.8 → ${EXT_IP}:19132"
+if [[ -z "$SAVED_STATIC_NAME" ]]; then
+  echo "     ・IP固定化(任意)  : bash ${SCRIPT_DIR}/mc-gce.sh static-ip on"
+fi
 echo "------------------------------------------------------------------"
-echo "  ⚡ 実機性能診断     : bash ${SCRIPT_DIR}/mc-gce.sh bench"
-echo "  🗺️ チャンク事前生成 : bash ${SCRIPT_DIR}/mc-gce.sh pregen 2000"
-echo "  ⏱️ 自動停止         : 最大 ${AUTO_STOP_MIN} 分後 / 全員退出後 ${IDLE_STOP_MIN} 分で自動保存＆VM停止"
-echo "  🛠️ 日常操作         : bash ${SCRIPT_DIR}/mc-gce.sh {start|stop|ip|status|console|extend|destroy}"
+echo "  ⚡ 実機性能診断       : bash ${SCRIPT_DIR}/mc-gce.sh bench"
+echo "  🗺️ チャンク事前生成   : bash ${SCRIPT_DIR}/mc-gce.sh pregen 2000"
+echo "  ⏱️ 自動停止           : 最大 ${AUTO_STOP_MIN} 分後 / 全員退出後 ${IDLE_STOP_MIN} 分で自動保存＆VM停止"
+echo "  🛠️ 日常操作           : bash ${SCRIPT_DIR}/mc-gce.sh {start|stop|ip|status|setup-switch|static-ip|destroy}"
 echo "=================================================================="
