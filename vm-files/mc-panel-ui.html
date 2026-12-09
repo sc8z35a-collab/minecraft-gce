@@ -127,6 +127,7 @@ th{color:var(--muted);font-weight:600;font-size:12px}
           <span class="badge" id="hw-thp">THP</span>
           <span class="badge" id="hw-bbr">TCP BBR</span>
           <span class="badge" id="hw-java">Java 25</span>
+          <button class="btn sm primary" style="margin-left:auto" onclick="runUltraTurbo()">⚡ ULTRA 高速化＋RAM先読み</button>
         </div>
       </div>
 
@@ -713,6 +714,14 @@ async function updateTimer(payload){
 async function poweroffNow(){
   if(!confirm('全ワールドを保存して GCE VM の電源を停止しますか？（CPU/RAM 課金ストップ）')) return;
   await updateTimer({poweroff_now:true});
+}
+async function runUltraTurbo(){
+  toast('⚡ 6層 ULTRA カーネル最適化＋DDR5 RAM 先読みを実行中...');
+  try{
+    const r = await api('./api/turbo', {method:'POST', body:JSON.stringify({action:'apply'})});
+    toast(r.message || '⚡ ULTRA 高速化完了！');
+    refreshOverview();
+  }catch(e){ toast(e.message, true); }
 }
 
 refreshOverview();

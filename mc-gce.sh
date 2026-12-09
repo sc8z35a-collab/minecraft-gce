@@ -40,6 +40,8 @@ usage() {
 
 ★ v4 新機能・管理コマンド:
   web [ポート]                 総合 Web 管理サイトを安全な SSH トンネルで起動 (既定: 8080 / Cloud Shell Web Preview 対応)
+  turbo [--pregen [半径]|--report]
+                               6層 ULTRA 限界高速化 (カーネル/NVMe/64MB UDP/DDR5先読み/7設定/任意Chunky事前生成) を即時実行
   heal [--report|--force]      10項目自律自己修復エンジンを即時実行 / 診断レポート表示
   servers <list|create|start|stop|restart|delete> [...]
                                1台の VM 内で最大 4 サーバーを並列管理 (ポート 25565-25568 / 19132-19135)
@@ -48,7 +50,7 @@ usage() {
   setup-wake [オプション]      停止中でも Switch フレンドに「プレイ中」表示＆参加で自動起動する 24h Wake-on-Join GW を構築
                                オプション: --resize-4vcpu / --status / --reauth / --destroy
   static-ip [on|off|status]    GCE 固定外部 IP の有効化（無停止昇格対応）・解除・状態確認
-  upgrade                      既存の v2/v3 VM をワールド保持のまま最新 v4 へ自動アップグレード
+  upgrade                      既存の VM をワールド保持のまま最新 v4.5 ULTRA へ自動アップグレード
   vms                          プロジェクト内の全 VM と稼働 vCPU 合計 (/ 8 vCPU 無料上限) を一覧表示
 
 基本操作:
@@ -56,7 +58,7 @@ usage() {
   stop                         全並列スロットを安全保存して VM を停止 (CPU/RAM 課金ストップ)
   ip                           現在の接続アドレスと固定 IP 状態を表示
   status                       VM 状態・実 CPU・オンライン人数・無人自動停止・Switch 配信・並列一覧を表示
-  bench                        実 CPU モデル / AVX-512 / THP / BBR / Spark TPS を即時診断
+  bench                        実 CPU モデル / AVX-512 / THP / BBR / ULTRA 6層 / Spark TPS を即時診断
   pregen [半径|status|...]     Chunky でスポーン周辺チャンクを事前生成 (既定: 半径2000)
   op <Javaプレイヤー名>        Java 版プレイヤーへ OP 権限を付与
   op-bedrock <タグ>            統合版/Switch プレイヤーへ OP 権限を付与 (先頭の . を自動補完)
@@ -139,7 +141,7 @@ ensure_vm_running() {
 }
 
 upgrade_vm_to_v4() {
-  echo "[UPGRADE] VM (${INSTANCE_NAME} @ ${ZONE}) を最新 v4 (Web管理サイト・10項目自己修復・4並列対応) へ更新中..."
+  echo "[UPGRADE] VM (${INSTANCE_NAME} @ ${ZONE}) を最新 v4.5 ULTRA (6層限界高速化・Web管理・10項目自己修復・4並列) へ更新中..."
   # ファイアウォールも 4 並列ポート対応へ自動拡張
   if gcloud compute firewall-rules describe "$FIREWALL_RULE" --project="$PROJECT_ID" >/dev/null 2>&1; then
     gcloud compute firewall-rules update "$FIREWALL_RULE" \
@@ -155,12 +157,12 @@ upgrade_vm_to_v4() {
     --project="$PROJECT_ID" --zone="$ZONE" --quiet
   gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
     --command="sudo bash /tmp/mc-startup-v4.sh && rm -f /tmp/mc-startup-v4.sh" --quiet
-  echo "[OK] VM の v4 アップグレードが完了しました！（ワールドデータは完全保持されています）"
+  echo "[OK] VM の v4.5 ULTRA アップグレードが完了しました！（ワールドデータは完全保持されています）"
 }
 
 ensure_vm_v4() {
   if gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
-    --command="test -x /usr/local/bin/mc-panel.py && test -x /usr/local/bin/mc-healer.py" --quiet >/dev/null 2>&1; then
+    --command="test -x /usr/local/bin/mc-panel.py && test -x /usr/local/bin/mc-healer.py && test -x /usr/local/bin/mc-turbo" --quiet >/dev/null 2>&1; then
     return 0
   fi
   upgrade_vm_to_v4
@@ -300,6 +302,43 @@ PYEOF
     echo "=================================================================="
     exec gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" -- \
       -4 -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L "127.0.0.1:${LOCAL_PORT}:127.0.0.1:8765"
+    ;;
+
+  turbo)
+    require_project
+    ensure_vm_running
+    ensure_vm_v4
+    TURBO_MODE="apply"
+    PREGEN_RAD=""
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --report) TURBO_MODE="report"; shift ;;
+        --pregen)
+          if [[ -n "${2:-}" ]] && [[ "$2" =~ ^[0-9]+$ ]]; then
+            PREGEN_RAD="$2"; shift 2
+          else
+            PREGEN_RAD="1500"; shift
+          fi
+          ;;
+        -h|--help)
+          echo "使い方: bash mc-gce.sh turbo [--pregen [半径ブロック数]|--report]"
+          exit 0
+          ;;
+        *) echo "[ERROR] 不明なオプション: $1" >&2; exit 1 ;;
+      esac
+    done
+    if [[ "$TURBO_MODE" == "report" ]]; then
+      gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
+        --command="sudo /usr/local/bin/mc-turbo --report /opt/minecraft"
+    else
+      gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
+        --command="sudo /usr/local/bin/mc-turbo --apply /opt/minecraft"
+      if [[ -n "$PREGEN_RAD" ]]; then
+        echo "[ULTRA] Chunky でスポーン周辺 半径 ${PREGEN_RAD} ブロックの事前生成を開始します..."
+        gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
+          --command="sudo /usr/local/bin/mc-pregen $(printf '%q' "$PREGEN_RAD")"
+      fi
+    fi
     ;;
 
   heal)

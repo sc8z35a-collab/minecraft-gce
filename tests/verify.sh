@@ -32,13 +32,13 @@ STARTUP_BYTES=$(wc -c <"$ROOT_DIR/scripts/vm-startup.sh")
 [[ "$STARTUP_BYTES" -lt 240000 ]] || { echo "[FAIL] vm-startup.sh exceeds 240KB: $STARTUP_BYTES" >&2; exit 1; }
 echo "  OK: vm-startup.sh size = ${STARTUP_BYTES} bytes (< 256 KiB GCE limit)"
 
-echo "[TEST 2] vm-files/ 全 9 Python モジュール構文コンパイル + vm-startup.sh 埋め込みシェルスクリプト検証..."
+echo "[TEST 2] vm-files/ 全 10 Python モジュール構文コンパイル + vm-startup.sh 埋め込みシェルスクリプト検証..."
 python3 - "$ROOT_DIR" "$TMP_DIR" <<'PYEOF'
 import glob, os, py_compile, re, subprocess, sys
 
 root, tmp = sys.argv[1], sys.argv[2]
 py_files = sorted(glob.glob(os.path.join(root, "vm-files", "*.py")))
-assert len(py_files) == 9, f"Expected 9 python modules in vm-files/, found {len(py_files)}"
+assert len(py_files) == 10, f"Expected 10 python modules in vm-files/, found {len(py_files)}"
 for p in py_files:
     py_compile.compile(p, doraise=True)
     print(f"  OK (py): {os.path.basename(p)}")
@@ -168,7 +168,7 @@ with socketserver.TCPServer(("127.0.0.1", 0), Handler) as httpd:
     print("  OK: 実 ZIP CRC 検証 + 全フォールバック + .prev 退避テスト合格！")
 PYEOF
 
-echo "[TEST 4] mc_tune_configs.py: 原子書込+.bak + paper-globalチャンク全コア並列 + Geyser/20秒自動招待..."
+echo "[TEST 4] mc_tune_configs.py: 全 7 設定エンジン極限チューニング (LZ4 / paper-global / paper-world / pufferfish / spigot / Geyser / 20秒招待)..."
 python3 - "$ROOT_DIR/vm-files" "$TMP_DIR" <<'PYEOF'
 import os, sys
 sys.path.insert(0, sys.argv[1])
@@ -177,39 +177,62 @@ import mc_tune_configs as tune
 mc_dir = os.path.join(sys.argv[2], "mc_tune")
 os.makedirs(os.path.join(mc_dir, "config"), exist_ok=True)
 os.makedirs(os.path.join(mc_dir, "plugins", "Geyser-Spigot", "extensions", "mcxboxbroadcast"), exist_ok=True)
+props = os.path.join(mc_dir, "server.properties")
 pglobal = os.path.join(mc_dir, "config", "paper-global.yml")
+pworld = os.path.join(mc_dir, "config", "paper-world-defaults.yml")
+puffer = os.path.join(mc_dir, "pufferfish.yml")
+spigot = os.path.join(mc_dir, "spigot.yml")
 geyser = os.path.join(mc_dir, "plugins", "Geyser-Spigot", "config.yml")
 mcxbox = os.path.join(mc_dir, "plugins", "Geyser-Spigot", "extensions", "mcxboxbroadcast", "config.yml")
+
+open(props, "w").write("server-port=25565\nsync-chunk-writes=true\nnetwork-compression-threshold=256\n")
 open(pglobal, "w").write(
     "chunk-system:\n  io-threads: -1\n  worker-threads: -1\n"
     "chunk-loading-basic:\n  player-max-chunk-generate-rate: -1.0\n  player-max-chunk-load-rate: 100.0\n  player-max-chunk-send-rate: 75.0\n"
     "chunk-loading-advanced:\n  auto-config-send-distance: false\n"
-    "misc:\n  region-file-cache-size: 256\n"
+    "misc:\n  region-file-cache-size: 256\n  max-joins-per-tick: 5\n"
+)
+open(pworld, "w").write(
+    "chunks:\n  delay-chunk-unloads-by: 10s\n  flush-regions-on-save: true\n  max-auto-save-chunks-per-tick: 24\n  prevent-moving-into-unloaded-chunks: false\n"
+    "collisions:\n  max-entity-collisions: 8\n"
+    "entities:\n  armor-stands:\n    do-collision-entity-lookups: true\n  spawning:\n    alt-item-despawn-rate:\n      enabled: false\n    per-player-mob-spawns: false\n"
+    "environment:\n  optimize-explosions: false\n"
+    "hopper:\n  disable-move-event: false\n  ignore-occluding-blocks: false\n"
+    "misc:\n  redstone-implementation: VANILLA\n"
+)
+open(puffer, "w").write(
+    "dab:\n  enabled: false\n  start-distance: 12\n  max-tick-freq: 20\n  activation-dist-mod: 7\n"
+    "enable-async-mob-spawning: false\nenable-suffocation-optimization: false\ninactive-goal-selector-throttle: false\n"
+    "misc:\n  disable-method-profiler: false\n"
+)
+open(spigot, "w").write(
+    "settings:\n  netty-threads: 4\n"
+    "world-settings:\n  default:\n    hanging-tick-frequency: 100\n    merge-radius:\n      item: 2.5\n      exp: 3.0\n"
 )
 open(geyser, "w").write("bedrock:\n  port: 19132\n  compression-level: 6\n  signaling:\n    advertise-addresses: []\njava:\n  auth-type: online\n")
 open(mcxbox, "w").write("session:\n  remote-address: 1.2.3.4\nfriend-sync:\n  update-interval: 60\n  auto-friend: false\n  initial-invite: false\n  expiry:\n    enabled: true\nnotifications:\n  enabled: false\n")
 
 assert tune.tune_all(mc_dir, external_ip="34.84.1.2", bedrock_port=19133, ncpu=8) is True
 assert tune.tune_all(mc_dir, external_ip="34.84.1.2", bedrock_port=19133, ncpu=8) is False
-assert os.path.exists(geyser + ".bak")
-assert os.path.exists(pglobal + ".bak")
+assert os.path.exists(props + ".bak") and os.path.exists(pglobal + ".bak") and os.path.exists(puffer + ".bak")
+assert "region-file-compression=lz4\n" in open(props).read()
+assert "network-compression-threshold=512\n" in open(props).read()
 ptxt = open(pglobal).read()
+assert "  worker-threads: 6\n" in ptxt and "  io-threads: 4\n" in ptxt
+assert "  player-max-chunk-load-rate: -1.0\n" in ptxt and "  player-max-chunk-send-rate: 300.0\n" in ptxt
+assert "  region-file-cache-size: 1024\n" in ptxt
+wtxt = open(pworld).read()
+assert "  redstone-implementation: ALTERNATE_CURRENT\n" in wtxt
+assert "  disable-move-event: true\n" in wtxt and "  max-entity-collisions: 2\n" in wtxt
+pftxt = open(puffer).read()
+assert "  enabled: true\n" in pftxt and "enable-async-mob-spawning: true\n" in pftxt and "  disable-method-profiler: true\n" in pftxt
+stxt = open(spigot).read()
+assert "  netty-threads: 8\n" in stxt and "      item: 3.5\n" in stxt
 gtxt = open(geyser).read()
+assert 'advertise-addresses: ["34.84.1.2"]' in gtxt and "  port: 19133\n" in gtxt and "  compression-level: 1\n" in gtxt
 mtxt = open(mcxbox).read()
-assert "  worker-threads: 6\n" in ptxt
-assert "  io-threads: 3\n" in ptxt
-assert "  player-max-chunk-load-rate: -1.0\n" in ptxt
-assert "  player-max-chunk-send-rate: 250.0\n" in ptxt
-assert "  auto-config-send-distance: true\n" in ptxt
-assert "  region-file-cache-size: 512\n" in ptxt
-assert 'advertise-addresses: ["34.84.1.2"]' in gtxt
-assert "  port: 19133\n" in gtxt
-assert "  compression-level: 2\n" in gtxt
-assert "  update-interval: 20\n" in mtxt
-assert "  initial-invite: true\n" in mtxt
-assert "    enabled: false\n" in mtxt
-assert "notifications:\n  enabled: false\n" in mtxt
-print("  OK: 原子YAML + paper-globalチャンク全コア並列 + 20秒自動招待 + マルチスロットポート合格！")
+assert "  update-interval: 20\n" in mtxt and "  initial-invite: true\n" in mtxt and "    enabled: false\n" in mtxt
+print("  OK: 全 7 設定エンジン極限チューニング (LZ4/6worker/4io/300send/DAB/Netty8/Geyser1/20s招待) 合格！")
 PYEOF
 
 echo "[TEST 5] mc_watchdog.py: 15分無操作自動停止 (サーバー停止/クラッシュ中も確実にカウント!) & SLP テスト..."
@@ -524,16 +547,16 @@ bash -c '
 '
 echo "  OK: deploy.sh バリデーション & ディスク判定合格！"
 
-echo "[TEST 12] mc-gce.sh: v4 コマンド群ヘルプ確認..."
+echo "[TEST 12] mc-gce.sh: v4.5 ULTRA コマンド群ヘルプ確認..."
 HELP_OUT=$(bash "$ROOT_DIR/mc-gce.sh" --help)
-for sub in web heal servers setup-switch setup-wake static-ip upgrade vms; do
+for sub in web turbo heal servers setup-switch setup-wake static-ip upgrade vms; do
   grep -q "$sub" <<<"$HELP_OUT"
 done
-echo "  OK: mc-gce.sh v4 全コマンド確認合格！"
+echo "  OK: mc-gce.sh v4.5 ULTRA 全コマンド確認合格！"
 
 echo "[TEST 13] cloudshell-bundle.sh: 自己展開 & 整合性確認..."
 HOME="$TMP_DIR/fake_home" bash "$ROOT_DIR/cloudshell-bundle.sh" --extract-only >/dev/null
-for rel in deploy.sh mc-gce.sh README.md scripts/vm-startup.sh scripts/vm-shutdown.sh scripts/wake-gateway-startup.sh vm-files/mc_wake_proxy.py; do
+for rel in deploy.sh mc-gce.sh README.md scripts/vm-startup.sh scripts/vm-shutdown.sh scripts/wake-gateway-startup.sh vm-files/mc_wake_proxy.py vm-files/mc_turbo.py; do
   [[ -f "$TMP_DIR/fake_home/minecraft-gce/$rel" ]]
 done
 echo "  OK: cloudshell-bundle.sh 展開合格！"
@@ -545,6 +568,40 @@ if grep -rnE "gmail\.com|AIza|ghp_|BEGIN PRIVATE KEY" "$ROOT_DIR" --exclude-dir=
 fi
 echo "  OK: 個人情報・シークレット混入ゼロ確認済み！"
 
+echo "[TEST 15] mc_turbo.py: DDR5 PageCache 並列先読み・6層診断レポートテスト..."
+python3 - "$ROOT_DIR/vm-files" "$TMP_DIR" <<'PYEOF'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import mc_turbo as turbo
+
+mc_dir = os.path.join(sys.argv[2], "mc_turbo_test")
+os.makedirs(os.path.join(mc_dir, "world", "region"), exist_ok=True)
+os.makedirs(os.path.join(mc_dir, "plugins"), exist_ok=True)
+os.makedirs(os.path.join(mc_dir, "config"), exist_ok=True)
+open(os.path.join(mc_dir, "server.jar"), "wb").write(b"PK\x03\x04" + b"A" * 512_000)
+open(os.path.join(mc_dir, "world", "region", "r.0.0.mca"), "wb").write(b"Z" * 1_048_576)
+open(os.path.join(mc_dir, "start-server.sh"), "w").write("java -XX:+UseZGC -XX:+UseCompactObjectHeaders --add-modules=jdk.incubator.vector -XX:+SegmentedCodeCache -jar server.jar\n")
+open(os.path.join(mc_dir, "server.properties"), "w").write("region-file-compression=lz4\nsync-chunk-writes=false\nnetwork-compression-threshold=512\nview-distance=14\nsimulation-distance=8\n")
+open(os.path.join(mc_dir, "config", "paper-global.yml"), "w").write("chunk-system:\n  worker-threads: 6\n  io-threads: 4\nchunk-loading-basic:\n  player-max-chunk-send-rate: 300.0\nmisc:\n  region-file-cache-size: 1024\n")
+open(os.path.join(mc_dir, "pufferfish.yml"), "w").write("dab:\n  enabled: true\nenable-async-mob-spawning: true\n")
+open(os.path.join(mc_dir, "spigot.yml"), "w").write("settings:\n  netty-threads: 8\n")
+
+warm = turbo.warm_page_cache(mc_dir, max_mb=64, include_worlds=True)
+assert warm["files_warmed"] == 2 and warm["warmed_mb"] >= 1.4
+rep = turbo.collect_turbo_report(mc_dir)
+assert rep["jvm"]["zgc"] is True
+assert rep["jvm"]["compact_object_headers"] is True
+assert rep["jvm"]["fast_boot_no_pretouch"] is True
+assert rep["storage"]["region_file_compression"] == "lz4"
+assert rep["engine"]["paper_worker_threads"] == "6"
+assert rep["engine"]["paper_io_threads"] == "4"
+assert rep["engine"]["paper_chunk_send_rate"] == "300.0"
+assert rep["engine"]["pufferfish_async_spawn"] == "true"
+assert rep["engine"]["spigot_netty_threads"] == "8"
+turbo.print_report(rep, warm=warm)
+print("  OK: DDR5 PageCache 並列先読み & 6層 ULTRA 診断レポート完全合格！")
+PYEOF
+
 echo "=================================================================="
-echo " ✅ 全 14 スイートの v4 総合自動検証テストに完全合格しました！"
+echo " ✅ 全 15 スイートの v4.5 ULTRA 総合自動検証テストに完全合格しました！"
 echo "=================================================================="

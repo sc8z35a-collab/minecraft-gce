@@ -27,6 +27,13 @@ Google Cloud の **\$300 無料クレジット（90日間・自動請求なし�
 5. **🎮 Switch / Switch 2 フレンド 20 秒自動招待 ＆ 24 時間 Wake-on-Join**
    - `bash mc-gce.sh setup-switch`：`MCXboxBroadcast` の `friend-sync.update-interval: 20` / `auto-friend: true` / `initial-invite: true` / `expiry.enabled: false` を自動構成し、**フレンド追加後 20 秒以内に自動承認＆ワールド招待**！
    - `bash mc-gce.sh setup-wake`：Google Cloud 常時無料枠 `e2-micro`（`us-west1`）に 24 時間常駐ゲートウェイ `mc-wake` を構築。**東京メイン VM 停止中でも Switch のフレンド欄に「🟢 プレイ中（参加で自動起動！）」を表示し、誰かが入ろうとした瞬間だけ東京 Zen 5 VM を自動起動**します（ゲーム中の UDP 通信は Switch ↔ 東京 VM 直接通信のためラグなし）。
+6. **⚡ v4.5 ULTRA 6 層限界高速化エンジン（`mc-turbo` / `bash mc-gce.sh turbo`）**
+   - **Layer 1 カーネル / NVMe / ネットワーク**：`noatime,nodiratime`、NVMe `scheduler=none` / `rq_affinity=2` / `nr_requests=1024`、TCP BBR ＋ **64 MB UDP/TCP ソケットバッファ**、`busy_poll=50`、NIC RPS 全コア分散、`Nice=-15` / `OOMScoreAdjust=-900`。
+   - **Layer 2 DDR5 PageCache 並列先読み**：サーバー JAR・ライブラリ・アクティブワールド `.mca` を Linux の DDR5 RAM ページキャッシュへ非同期プリロード（データ消失リスクゼロで RAM 速度読込）。
+   - **Layer 3 Java 25 ULTRA JVM**：**JEP 519 Compact Object Headers (`-XX:+UseCompactObjectHeaders`)** ＋ 適応型 Generational ZGC ＋ AVX-512 SIMD Vector API ＋ NUMA ＋ SegmentedCodeCache 512MB ＋ `ExecStartPre` 単一起動化（起動時の二重再起動・同期バックアップ・AlwaysPreTouch 遅延を完全排除）。
+   - **Layer 4 LZ4 リージョン圧縮**：`region-file-compression=lz4` ＋ `sync-chunk-writes=false` ＋ `network-compression-threshold=512`。
+   - **Layer 5 Paper / Spigot / Geyser 全コア解放**：`worker-threads=6` / `io-threads=4` / `chunk-send-rate=300/s` / `region-file-cache-size=1024` / Spigot `netty-threads=8` / Geyser `compression-level=1`。
+   - **Layer 6 Pufferfish / World 最適化**：`enable-async-mob-spawning` / DAB 動的 AI / `ALTERNATE_CURRENT` レッドストーン / 高速ホッパー (`disable-move-event`)。
 
 ---
 
@@ -37,7 +44,7 @@ Google Cloud の **\$300 無料クレジット（90日間・自動請求なし�
 git clone https://github.com/sc8z35a-collab/minecraft-gce.git && cd minecraft-gce && bash deploy.sh
 ```
 
-### 既存の v2 / v3 サーバーを v4 へ無停止アップグレード（ワールド保持）
+### 既存のサーバーを v4.5 ULTRA へ無停止アップグレード（ワールド保持）
 ```bash
 cd ~/minecraft-gce && git pull && bash mc-gce.sh upgrade
 ```
@@ -48,6 +55,7 @@ cd ~/minecraft-gce && git pull && bash mc-gce.sh upgrade
 
 | コマンド | 内容 |
 | --- | --- |
+| `bash mc-gce.sh turbo [--pregen 1500]` | **6 層 ULTRA 限界高速化**（カーネル・NVMe・DDR5 先読み・診断＋任意の Chunky 事前生成） |
 | `bash mc-gce.sh web` | **総合 Web 管理サイトを開く**（Cloud Shell「ウェブでプレビュー」ポート 8080 ＆ 直リンク表示） |
 | `bash mc-gce.sh start` / `stop` | VM の起動 / 全ワールド安全保存して停止 |
 | `bash mc-gce.sh status` | CPU・RAM・空き容量・無人自動停止残り・Switch 配信・全並列スロットを一括表示 |
@@ -57,7 +65,7 @@ cd ~/minecraft-gce && git pull && bash mc-gce.sh upgrade
 | `bash mc-gce.sh setup-wake` | **停止中でもフレンド欄常駐＆参加で自動起動** する 24h Wake ゲートウェイ構築（`--resize-4vcpu` / `--status` / `--destroy`） |
 | `bash mc-gce.sh static-ip on` | GCE 固定外部 IP を有効化（稼働中は無停止昇格 / `off` で解放） |
 | `bash mc-gce.sh vms` | 1 アカウント内の全 VM と稼働 vCPU 合計（/ 8 vCPU 無料上限）を確認 |
-| `bash mc-gce.sh bench` / `pregen 2000` | 実機 CPU / AVX-512 / Spark TPS 診断 / Chunky チャンク事前生成 |
+| `bash mc-gce.sh bench` / `pregen 1500` | 実機 CPU / AVX-512 / ULTRA 6 層 / Spark TPS 診断 / Chunky チャンク事前生成 |
 | `bash mc-gce.sh download-world` | ワールドバックアップを手元へダウンロード（90 日満了前の退避に最適） |
 | `bash mc-gce.sh destroy` | VM・ディスク・ファイアウォール・固定 IP を完全削除（課金 0 円） |
 

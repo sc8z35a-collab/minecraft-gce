@@ -27,6 +27,7 @@ sys.path.insert(0, SCRIPT_DIR)
 import mc_lib as lib  # noqa: E402
 import mc_multi as multi  # noqa: E402
 import mc_healer as healer  # noqa: E402
+import mc_turbo as turbo  # noqa: E402
 
 PANEL_HOST = os.environ.get("MC_PANEL_HOST", "127.0.0.1")
 PANEL_PORT = int(os.environ.get("MC_PANEL_PORT", "8765"))
@@ -420,6 +421,10 @@ class PanelHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(get_switch_status())
                 return
 
+            if path == "/api/turbo":
+                self._send_json(turbo.collect_turbo_report(lib.MC_MAIN_DIR))
+                return
+
             self._send_json({"error": "Not found"}, status=404)
         except Exception as e:
             self._send_json({"error": str(e)}, status=500)
@@ -690,6 +695,20 @@ class PanelHandler(http.server.BaseHTTPRequestHandler):
                     self._send_json({"ok": True, "message": "全ワールドを保存して VM を安全停止します..."})
                     return
                 self._send_json({"ok": True, "activity": lib.get_activity_state(), "message": "自動停止タイマーを更新しました"})
+                return
+
+            if path == "/api/turbo":
+                k_res = turbo.apply_kernel_tuning()
+                w_res = turbo.warm_page_cache(lib.MC_MAIN_DIR, include_worlds=True)
+                rep = turbo.collect_turbo_report(lib.MC_MAIN_DIR)
+                lib.log_event("turbo", "info", f"ULTRA高速化実行: DDR5先読み {w_res['warmed_mb']}MB ({w_res['files_warmed']}ファイル)")
+                self._send_json({
+                    "ok": True,
+                    "kernel": k_res,
+                    "warm": w_res,
+                    "report": rep,
+                    "message": f"⚡ ULTRA 最適化完了！(DDR5 先読み: {w_res['warmed_mb']} MB / {w_res['elapsed_sec']}秒)",
+                })
                 return
 
             self._send_json({"error": "Not found"}, status=404)

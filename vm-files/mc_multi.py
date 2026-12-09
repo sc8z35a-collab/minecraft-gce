@@ -77,16 +77,26 @@ if [[ "$GC_MODE" == "g1gc" ]]; then
     -Daikars.new.flags=true
   )
 else
+  JAVA_MAJOR=$(java -version 2>&1 | awk -F'"' '/version/ {{split($2,a,"."); print a[1]}}' || echo 25)
+  EXTRA_25=()
+  if [[ "$JAVA_MAJOR" -ge 25 ]]; then
+    EXTRA_25+=(-XX:+UseCompactObjectHeaders)
+  fi
   JVM_FLAGS=(
     -Xms2G -Xmx"$HEAP"
     --add-modules=jdk.incubator.vector
     -XX:+UseZGC
+    "${{EXTRA_25[@]}}"
     -XX:+UseTransparentHugePages
+    -XX:+UseNUMA
     -XX:+DisableExplicitGC
     -XX:+PerfDisableSharedMem
     -XX:+UseStringDeduplication
-    -XX:ConcGCThreads="$CONC_GC"
+    -XX:+SegmentedCodeCache
+    -XX:ReservedCodeCacheSize=512M
     -XX:ZUncommitDelay=300
+    -Dpaper.playerconnection.keepalive=60
+    -Dfile.encoding=UTF-8
   )
 fi
 
@@ -177,8 +187,9 @@ def create_slot(
                 "allow-flight": "true",
                 "use-native-transport": "true",
                 "sync-chunk-writes": "false",
+                "region-file-compression": "lz4",
                 "pause-when-empty-seconds": "0",
-                "network-compression-threshold": "256",
+                "network-compression-threshold": "512",
                 "max-tick-time": "60000",
                 "enable-rcon": "false",
                 "enable-status": "true",
