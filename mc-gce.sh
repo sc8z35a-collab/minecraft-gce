@@ -39,6 +39,7 @@ usage() {
 使い方: bash mc-gce.sh [--vm <VM名>] <コマンド> [引数]
 
 ★ v4 新機能・管理コマンド:
+  setup-ultimate               ★最強おすすめ90日構成を一発構築 (v4.6 ULTRA + 15分無人自動停止 + disk-eco + 4vCPU調整 + 24h Wake-on-Join)
   web [ポート]                 総合 Web 管理サイトを安全な SSH トンネルで起動 (既定: 8080 / Cloud Shell Web Preview 対応)
   turbo [--pregen [半径]|--report]
                                6層 ULTRA 限界高速化 (カーネル/NVMe/64MB UDP/DDR5先読み/7設定/任意Chunky事前生成) を即時実行
@@ -342,8 +343,67 @@ PYEOF
       -4 -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L "127.0.0.1:${LOCAL_PORT}:127.0.0.1:8765"
     ;;
 
+  setup-ultimate)
+    require_project
+    echo "=================================================================="
+    echo " 🏆 最強90日運用モード 一発セットアップ (setup-ultimate)"
+    echo "   1) v4.6 ULTRA 6層限界高速化 & 高精度課金監視 + 動的RAMクランプ"
+    echo "   2) 15分無人・無操作 自動停止 (IDLE_STOP_MIN=15) を確実有効化"
+    echo "   3) Hyperdisk 無料ベースライン化 (3000 IOPS / 140 MB/s -> 90日で約 \$168 節約)"
+    echo "   4) 東京メイン機を 4 vCPU (同じ Zen 5 4.1GHz) へ安全調整"
+    echo "   5) 24時間常駐 Wake-on-Join GW (e2-micro @ us-west1-b) を構築＆Xbox認証"
+    echo "      ※ 合計 6 / 8 vCPU で \$300 無料トライアル完全対応・毎日約12時間×90日余裕！"
+    echo "=================================================================="
+
+    echo "[STEP 1/4] 東京メイン VM (${INSTANCE_NAME}) を最新 v4.6 ULTRA へアップグレード＆15分無人自動停止を確定中..."
+    ensure_vm_running
+    upgrade_vm_to_v4
+    gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" --command="
+      if [[ -f /etc/mc-watchdog.env ]]; then
+        if grep -q '^IDLE_STOP_MIN=' /etc/mc-watchdog.env; then
+          sudo sed -i 's/^IDLE_STOP_MIN=.*/IDLE_STOP_MIN=\"15\"/' /etc/mc-watchdog.env
+        else
+          echo 'IDLE_STOP_MIN=\"15\"' | sudo tee -a /etc/mc-watchdog.env >/dev/null
+        fi
+      else
+        printf 'AUTO_STOP_MIN=\"65\"\nIDLE_STOP_MIN=\"15\"\nSTARTUP_GRACE_MIN=\"5\"\n' | sudo tee /etc/mc-watchdog.env >/dev/null
+      fi
+      sudo systemctl enable --now mc-watchdog.timer mc-healer.timer mc-panel.service
+    " --quiet
+    echo "[OK] 15分無人・無操作自動停止 (IDLE_STOP_MIN=15) を確実有効化しました！"
+
+    echo "[STEP 2/4] Hyperdisk を無停止で無料ベースライン (3000 IOPS / 140 MB/s) へ最適化中..."
+    DISK_TYPE_CUR=$(gcloud compute disks describe "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
+      --format='value(type.basename())' 2>/dev/null || echo "")
+    if [[ "$DISK_TYPE_CUR" == hyperdisk-* ]]; then
+      gcloud compute disks update "$INSTANCE_NAME" \
+        --project="$PROJECT_ID" --zone="$ZONE" \
+        --provisioned-iops=3000 --provisioned-throughput=140 --quiet
+      echo "[OK] Hyperdisk 無料ベースライン化完了 (停止中ディスク費 約 \$60/月 -> 約 \$4/月)！"
+    else
+      echo "[INFO] 現在のディスク種別 (${DISK_TYPE_CUR:-不明}) は超過 IOPS 課金がないためスキップします。"
+    fi
+
+    echo "[STEP 3/4] 課金台帳メタデータを最新構成 (4vCPU + disk-eco + 24h Wake GW) へ事前同期中..."
+    MAIN_MT_PRE=$(gcloud compute instances describe "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
+      --format='value(machineType.basename())' 2>/dev/null || echo "c4d-standard-4")
+    TARGET_MT_PRE="$MAIN_MT_PRE"
+    [[ "$MAIN_MT_PRE" == *-8 ]] && TARGET_MT_PRE="${MAIN_MT_PRE%-8}-4"
+    sync_billing_meta
+    gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" --command="sudo python3 -c 'import json,os,sys; p=\"/etc/mc-billing-meta.json\"; d=json.load(open(p)) if os.path.exists(p) else {}; d[\"machine_type\"]=sys.argv[1]; d[\"disk_iops\"]=3000 if str(d.get(\"disk_type\",\"\")).startswith(\"hyperdisk\") else int(d.get(\"disk_iops\") or 0); d[\"disk_throughput\"]=140 if str(d.get(\"disk_type\",\"\")).startswith(\"hyperdisk\") else int(d.get(\"disk_throughput\") or 0); d[\"has_wake_gw\"]=True; json.dump(d,open(p,\"w\"))' $(printf '%q' "$TARGET_MT_PRE")" --quiet >/dev/null 2>&1 || true
+
+    echo "[STEP 4/4] 東京機 4 vCPU 調整 & 24時間 Wake-on-Join ゲートウェイ構築へ進みます..."
+    exec bash "${SCRIPT_DIR}/mc-gce.sh" --vm "$INSTANCE_NAME" setup-wake --resize-4vcpu
+    ;;
+
   disk-eco)
     require_project
+    DISK_TYPE_CUR=$(gcloud compute disks describe "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
+      --format='value(type.basename())' 2>/dev/null || echo "")
+    if [[ "$DISK_TYPE_CUR" != hyperdisk-* ]]; then
+      echo "[INFO] 現在のディスク種別は ${DISK_TYPE_CUR:-不明} です（Hyperdisk 超過 IOPS 課金はありません）。"
+      exit 0
+    fi
     echo "[DISK] Hyperdisk (${INSTANCE_NAME} @ ${ZONE}) を無停止で無料ベースライン (3000 IOPS / 140 MB/s) へ変更中..."
     gcloud compute disks update "$INSTANCE_NAME" \
       --project="$PROJECT_ID" --zone="$ZONE" \
@@ -354,6 +414,12 @@ PYEOF
 
   disk-boost)
     require_project
+    DISK_TYPE_CUR=$(gcloud compute disks describe "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
+      --format='value(type.basename())' 2>/dev/null || echo "")
+    if [[ "$DISK_TYPE_CUR" != hyperdisk-* ]]; then
+      echo "[INFO] 現在のディスク種別 (${DISK_TYPE_CUR:-不明}) は Hyperdisk ではないためスキップしました。"
+      exit 0
+    fi
     echo "[DISK] Hyperdisk (${INSTANCE_NAME} @ ${ZONE}) を無停止で高負荷モード (10000 IOPS / 500 MB/s) へ変更中..."
     gcloud compute disks update "$INSTANCE_NAME" \
       --project="$PROJECT_ID" --zone="$ZONE" \

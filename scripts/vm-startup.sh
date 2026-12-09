@@ -1475,14 +1475,14 @@ else
   INIT_HEAP="4G"
 fi
 
-# 既存 VM が旧フラグ (AlwaysPreTouch や CompactObjectHeaders 未適用) なら HEAP を保持したまま ULTRA 化
+# 既存 VM が旧フラグ (AlwaysPreTouch / CompactObjectHeaders / HEAP-CLAMP 未適用) なら HEAP を保持したまま ULTRA 化
 NEED_WRITE_START="false"
 if [[ ! -f "${MC_DIR}/start-server.sh" ]]; then
   NEED_WRITE_START="true"
-elif grep -q 'UseZGC' "${MC_DIR}/start-server.sh" && ! grep -q 'UseCompactObjectHeaders' "${MC_DIR}/start-server.sh"; then
+elif grep -q 'UseZGC' "${MC_DIR}/start-server.sh" && { ! grep -q 'UseCompactObjectHeaders' "${MC_DIR}/start-server.sh" || ! grep -q 'HEAP-CLAMP' "${MC_DIR}/start-server.sh"; }; then
   OLD_HEAP=$(awk -F'"' '/^HEAP=/{print $2; exit}' "${MC_DIR}/start-server.sh" || true)
   [[ -n "$OLD_HEAP" ]] && HEAP_SIZE="$OLD_HEAP"
-  echo "[ULTRA] 既存 start-server.sh を Java 25 CompactObjectHeaders + 適応 ZGC + 高速起動へ自動アップグレードします (HEAP=${HEAP_SIZE})"
+  echo "[ULTRA] 既存 start-server.sh を Java 25 CompactObjectHeaders + 動的RAMクランプ + 適応 ZGC へ自動アップグレードします (HEAP=${HEAP_SIZE})"
   NEED_WRITE_START="true"
 fi
 
@@ -1496,6 +1496,22 @@ HEAP="${HEAP_SIZE}"
 INIT_HEAP="${INIT_HEAP}"
 GC_MODE="${MC_GC}"
 JAVA_MAJOR=\$(java -version 2>&1 | awk -F'"' '/version/ {split(\$2,a,"."); print a[1]}' || echo 25)
+
+# マシンタイプ変更 (例: c4d-standard-8 31GB <-> c4d-standard-4 15GB) でも OOM しない動的ヒープ上限クランプ
+MEM_MIB=\$(awk '/MemTotal/ {printf "%d", \$2/1024}' /proc/meminfo)
+SAFE_MAX_MIB=\$(( MEM_MIB * 68 / 100 ))
+HEAP_MIB=0
+if [[ "\$HEAP" =~ ^([0-9]+)[Gg]\$ ]]; then
+  HEAP_MIB=\$(( BASH_REMATCH[1] * 1024 ))
+elif [[ "\$HEAP" =~ ^([0-9]+)[Mm]\$ ]]; then
+  HEAP_MIB="\${BASH_REMATCH[1]}"
+fi
+if [[ "\$HEAP_MIB" -gt "\$SAFE_MAX_MIB" ]] && [[ "\$SAFE_MAX_MIB" -ge 1024 ]]; then
+  HEAP="\${SAFE_MAX_MIB}M"
+  INIT_HEAP="3G"
+  [[ "\$SAFE_MAX_MIB" -lt 4096 ]] && INIT_HEAP="1G"
+  echo "[HEAP-CLAMP] 搭載メモリ \${MEM_MIB}MiB に合わせて JVM ヒープを安全値 \${HEAP} へ自動調整しました"
+fi
 
 if [[ "\$GC_MODE" == "g1gc" ]]; then
   JVM_FLAGS=(

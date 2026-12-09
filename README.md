@@ -44,9 +44,9 @@ Google Cloud の **\$300 無料クレジット（90日間・自動請求なし�
 git clone https://github.com/sc8z35a-collab/minecraft-gce.git && cd minecraft-gce && bash deploy.sh
 ```
 
-### 既存のサーバーを v4.6 ULTRA へ無停止アップグレード（ワールド保持）
+### 既存のサーバーを最強 90 日運用（15 分自動停止＋disk-eco＋24h Wake-on-Join）へ一発切り替え
 ```bash
-cd ~/minecraft-gce && git pull && bash mc-gce.sh upgrade
+cd ~/minecraft-gce && git pull && bash mc-gce.sh setup-ultimate
 ```
 
 ---
@@ -55,6 +55,7 @@ cd ~/minecraft-gce && git pull && bash mc-gce.sh upgrade
 
 | コマンド | 内容 |
 | --- | --- |
+| `bash mc-gce.sh setup-ultimate` | **★ 最強 90 日構成を一発構築**（v4.6 ULTRA ＋ 15 分無人停止 ＋ `disk-eco` ＋ 4 vCPU 調整 ＋ 24h Wake-on-Join） |
 | `bash mc-gce.sh web` | **総合 Web 管理サイトを開く**（8 タブ / 高精度課金・クレジット監視含む / ポート 8080） |
 | `bash mc-gce.sh turbo [--pregen 1500]` | **6 層 ULTRA 限界高速化**（カーネル・NVMe・DDR5 先読み・診断＋任意の Chunky 事前生成） |
 | `bash mc-gce.sh disk-eco` / `disk-boost` | Hyperdisk を無停止で無料ベースライン（3000 IOPS / 140 MB/s・90 日で約 \$168 節約）⇔ 高負荷モード切替 |

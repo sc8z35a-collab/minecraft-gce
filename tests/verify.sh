@@ -564,7 +564,7 @@ echo "  OK: deploy.sh バリデーション & ディスク判定合格！"
 
 echo "[TEST 12] mc-gce.sh: v4.6 ULTRA コマンド群ヘルプ確認..."
 HELP_OUT=$(bash "$ROOT_DIR/mc-gce.sh" --help)
-for sub in web turbo disk-eco disk-boost heal servers setup-switch setup-wake static-ip upgrade vms; do
+for sub in setup-ultimate web turbo disk-eco disk-boost heal servers setup-switch setup-wake static-ip upgrade vms; do
   grep -q "$sub" <<<"$HELP_OUT"
 done
 echo "  OK: mc-gce.sh v4.6 ULTRA 全コマンド確認合格！"
