@@ -1009,13 +1009,13 @@ BAK_TIMER
 
 cat >/etc/systemd/system/mc-panel.service <<'PANEL_UNIT'
 [Unit]
-Description=Hyper Minecraft Secure Local Web Command Center (127.0.0.1:8765)
+Description=Hyper Minecraft Secure Web Command Center (Loopback & Private VPC :8765)
 After=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=/opt/mc-tools
-Environment="MC_PANEL_HOST=127.0.0.1"
+Environment="MC_PANEL_HOST=0.0.0.0"
 Environment="MC_PANEL_PORT=8765"
 ExecStart=/usr/bin/python3 /opt/mc-tools/mc_panel.py
 Restart=always

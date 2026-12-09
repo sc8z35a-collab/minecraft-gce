@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#090d1a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="MC 24h Portal">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%23090d1a'/><text x='50%' y='56%' text-anchor='middle' dominant-baseline='middle' font-size='38'>⚡</text></svg>">
+<title>⚡ GCE Hyper Minecraft 24h ポータル</title>
+<style>
+:root{
+  --bg:#090d1a;--surface:#11182c;--card:#151f38;--card2:#1a2747;--border:#243356;
+  --fg:#e8eefc;--muted:#93a4c8;--accent:#38bdf8;--green:#22c55e;--amber:#f59e0b;--red:#ef4444;--purple:#a855f7;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans JP",sans-serif;font-size:14px;line-height:1.55}
+button,input,select{font:inherit;color:inherit}
+a{color:var(--accent)}
+.topbar{position:sticky;top:0;z-index:20;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:12px 18px;background:rgba(11,16,32,.94);backdrop-filter:blur(10px);border-bottom:1px solid var(--border)}
+.brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:16px}
+.wrap{max-width:1160px;margin:0 auto;padding:16px 18px 64px}
+.grid{display:grid;gap:14px}
+.g4{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}
+.g2{grid-template-columns:repeat(auto-fit,minmax(330px,1fr))}
+.card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:18px}
+.card h2,.card h3{margin:0 0 12px;font-size:15px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.badge{display:inline-flex;align-items:center;gap:6px;padding:4px 11px;border-radius:999px;font-size:12px;font-weight:700;background:var(--card2);border:1px solid var(--border)}
+.badge.ok{background:rgba(34,197,94,.14);border-color:rgba(34,197,94,.45);color:#4ade80}
+.badge.warn{background:rgba(245,158,11,.14);border-color:rgba(245,158,11,.45);color:#fbbf24}
+.badge.err{background:rgba(239,68,68,.14);border-color:rgba(239,68,68,.45);color:#f87171}
+.badge.sleep{background:rgba(168,85,247,.14);border-color:rgba(168,85,247,.45);color:#d8b4fe}
+.kpi{font-size:26px;font-weight:800;font-variant-numeric:tabular-nums}
+.sub{color:var(--muted);font-size:12px}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:9px 15px;border-radius:11px;border:1px solid var(--border);background:var(--card2);color:var(--fg);cursor:pointer;font-weight:700;font-size:13px;text-decoration:none;transition:.15s}
+.btn:hover{filter:brightness(1.14)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.lg{padding:13px 20px;font-size:15px;border-radius:12px}
+.btn.sm{padding:5px 10px;font-size:12px;border-radius:8px}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#041524}
+.btn.ok{background:var(--green);border-color:var(--green);color:#042412}
+.btn.warn{background:var(--amber);border-color:var(--amber);color:#261402}
+.btn.err{background:var(--red);border-color:var(--red);color:#fff}
+.hero{background:linear-gradient(135deg,rgba(21,31,56,.98),rgba(14,26,52,.98));border-color:#2b4170}
+.bar{height:9px;border-radius:999px;background:#090f20;overflow:hidden;margin-top:8px}
+.bar>i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,var(--accent),var(--green));transition:width .45s}
+.bar.warn>i{background:linear-gradient(90deg,#f59e0b,#ef4444)}
+.stat-box{background:#0b1122;border:1px solid var(--border);border-radius:12px;padding:13px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:8px 9px;border-bottom:1px solid var(--border);text-align:left;vertical-align:middle}
+th{color:var(--muted);font-weight:600;font-size:12px}
+.code-box{background:#071124;border:1px dashed var(--accent);border-radius:12px;padding:16px;text-align:center;margin-top:12px}
+.code-big{font-size:28px;font-weight:900;letter-spacing:4px;color:var(--accent);font-family:ui-monospace,monospace;margin:8px 0}
+.log-box{max-height:220px;overflow-y:auto;background:#060a14;border:1px solid var(--border);border-radius:10px;padding:10px;font-family:ui-monospace,Consolas,monospace;font-size:11.5px;line-height:1.5;white-space:pre-wrap;word-break:break-word;margin-top:8px}
+.alert{border-radius:12px;padding:12px 14px;border:1px solid rgba(245,158,11,.5);background:rgba(245,158,11,.12);margin-top:12px}
+.toast{position:fixed;right:16px;bottom:16px;z-index:60;max-width:420px;padding:12px 16px;border-radius:12px;background:#162344;border:1px solid var(--accent);box-shadow:0 12px 32px rgba(0,0,0,.55);display:none;font-weight:700}
+@media(max-width:640px){.g2{grid-template-columns:1fr}.wrap{padding:12px}.btn.lg{width:100%}}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span>⚡ GCE Minecraft 24h ポータル</span>
+    <span id="top-vm-badge" class="badge">● 読込中...</span>
+  </div>
+  <div class="row">
+    <a id="top-panel-btn" href="/panel/" class="btn sm primary" style="display:none">⚡ フル管理パネル (8タブ)</a>
+    <button class="btn sm" onclick="refreshStatus(true)">🔄 更新</button>
+    <button class="btn sm" onclick="logout()">🚪 ログアウト</button>
+  </div>
+</header>
+
+<main class="wrap">
+  <!-- HERO: TOKYO MAIN SERVER POWER & CONNECTION -->
+  <section class="card hero">
+    <h2>
+      <span>🖥️ 東京メインサーバー (<span id="vm-name" class="mono">mc-hyper</span>)</span>
+      <span id="vm-spec" class="sub mono">---</span>
+    </h2>
+
+    <div class="row" style="justify-content:space-between;align-items:flex-start;gap:14px">
+      <div style="flex:1;min-width:260px">
+        <div id="hero-headline" style="font-size:21px;font-weight:800;margin-bottom:4px">ステータスを確認中...</div>
+        <div id="hero-sub" class="sub">24時間常駐ゲートウェイ (mc-wake) からリアルタイム監視中</div>
+        <div id="boot-progress-wrap" style="display:none;margin-top:12px">
+          <div class="row" style="justify-content:space-between">
+            <span id="boot-step-label" class="sub" style="color:var(--accent);font-weight:700">起動シーケンス進行中...</span>
+            <span id="boot-elapsed" class="sub mono">0秒経過</span>
+          </div>
+          <div class="bar"><i id="boot-bar" style="width:20%"></i></div>
+        </div>
+      </div>
+
+      <div class="row" id="hero-actions">
+        <button id="btn-start-vm" class="btn lg ok" onclick="startTokyoVm()" style="display:none">🚀 東京サーバーを起動 (約30秒)</button>
+        <a id="btn-open-panel" href="/panel/" class="btn lg primary" style="display:none">⚡ フル管理パネル (8タブ) を開く</a>
+        <button id="btn-stop-vm" class="btn lg err" onclick="stopTokyoVm()" style="display:none">⏻ 安全停止 (課金ストップ)</button>
+      </div>
+    </div>
+
+    <div style="margin-top:16px">
+      <table>
+        <tr>
+          <th style="width:170px">☕ Java 版 (PC)</th>
+          <td class="mono" id="addr-java">---</td>
+          <td style="width:90px"><button class="btn sm" onclick="copyText('addr-java')">コピー</button></td>
+        </tr>
+        <tr>
+          <th>📱 統合版 (スマホ/PC)</th>
+          <td class="mono" id="addr-bedrock">---</td>
+          <td><button class="btn sm" onclick="copyText('addr-bedrock')">コピー</button></td>
+        </tr>
+        <tr>
+          <th>🎮 Switch フレンド参加</th>
+          <td id="addr-switch">---</td>
+          <td><span class="sub">24h自動起動対応</span></td>
+        </tr>
+      </table>
+    </div>
+  </section>
+
+  <!-- 24/7 HIGH-PRECISION BILLING -->
+  <section class="card" style="margin-top:14px">
+    <h2>
+      <span>💰 24時間 高精度クレジット監視 (東京実SKU)</span>
+      <span id="bill-source-badge" class="badge">---</span>
+    </h2>
+
+    <div class="grid g4">
+      <div class="stat-box">
+        <div class="sub">累計使用金額</div>
+        <div id="b-total-usd" class="kpi" style="color:var(--green)">$0.0000</div>
+        <div id="b-total-jpy" class="sub">約 0.0 円</div>
+      </div>
+      <div class="stat-box">
+        <div class="sub">$300 無料クレジット残高</div>
+        <div id="b-rem-usd" class="kpi">$300.00</div>
+        <div class="bar"><i id="b-used-bar" style="width:0%"></i></div>
+        <div id="b-rem-sub" class="sub">消費 0.00% | 残り約 45,600 円</div>
+      </div>
+      <div class="stat-box">
+        <div class="sub">90日無料トライアル残り</div>
+        <div id="b-days-left" class="kpi" style="color:var(--accent)">残り 90 日</div>
+        <div id="b-playable" class="sub">残り純プレイ可能: 約 -- 時間</div>
+      </div>
+      <div class="stat-box">
+        <div class="sub">リアルタイム課金レート</div>
+        <div id="b-rate-now" class="kpi" style="font-size:20px">$0.0105/h</div>
+        <div id="b-rate-sub" class="sub">稼働時: $0.25/h | 停止中: $7.7/月</div>
+      </div>
+    </div>
+
+    <div id="eco-alert" class="alert" style="display:none">
+      <div class="row" style="justify-content:space-between">
+        <div>
+          <b style="color:#fbbf24">⚠️ Hyperdisk 超過 IOPS/帯域の課金が発生中！</b>
+          <div id="eco-alert-text" class="sub" style="margin-top:2px"></div>
+        </div>
+        <button class="btn sm warn" onclick="setDiskMode('eco')">💸 無料ベースライン (3000/140) にエコ化</button>
+      </div>
+    </div>
+
+    <details style="margin-top:12px">
+      <summary style="cursor:pointer;font-weight:700;color:var(--accent)">📊 科目別内訳 &amp; 90日間シミュレーションを表示</summary>
+      <div class="grid g2" style="margin-top:10px">
+        <div>
+          <div class="sub" style="margin-bottom:6px">科目別 累計内訳</div>
+          <table>
+            <thead><tr><th>項目</th><th>金額 (USD)</th><th>円換算</th></tr></thead>
+            <tbody id="b-breakdown-tbody"></tbody>
+          </table>
+        </div>
+        <div>
+          <div class="sub" style="margin-bottom:6px">90日間 プレイ時間別 予測 (現在構成)</div>
+          <table>
+            <thead><tr><th>1日プレイ時間</th><th>90日合計</th><th>$300 判定</th></tr></thead>
+            <tbody id="b-forecast-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </details>
+  </section>
+
+  <!-- 24/7 SWITCH / WAKE GATEWAY + BOOKMARK -->
+  <div class="grid g2" style="margin-top:14px">
+    <section class="card">
+      <h2>
+        <span>🎮 24時間 Switch フレンド常駐 (Wake-on-Join)</span>
+        <span id="wake-xbox-badge" class="badge">確認中...</span>
+      </h2>
+      <div class="row" style="margin-bottom:10px">
+        <span id="wake-svc-proxy" class="badge">Proxy: ---</span>
+        <span id="wake-svc-xbox" class="badge">Xbox Bot: ---</span>
+        <span id="wake-gamertag" class="badge mono">Bot: ---</span>
+      </div>
+      <div class="sub">
+        東京サーバーが 15分無人停止でスリープ中でも、Switch のフレンド欄に「プレイ中」を維持し、参加した瞬間に東京サーバーを自動起動します。
+      </div>
+
+      <div id="wake-code-box" class="code-box" style="display:none">
+        <div class="sub">🔐 <b>Xbox Live 認証が必要です！</b><br>下のリンクを開き、専用サブアカウントでコードを入力してください:</div>
+        <div style="margin:6px 0"><a id="wake-auth-url" href="https://www.microsoft.com/link" target="_blank" rel="noopener">https://www.microsoft.com/link</a></div>
+        <div id="wake-auth-code" class="code-big">--------</div>
+        <button class="btn sm primary" onclick="copyText('wake-auth-code')">📋 コードをコピー</button>
+      </div>
+
+      <div class="row" style="margin-top:14px">
+        <button class="btn sm primary" onclick="wakeAction('restart_xbox')">🔄 Switch Bot 再接続</button>
+        <button class="btn sm warn" onclick="wakeAction('reauth_xbox')">🔑 Xbox 再認証 (新コード)</button>
+        <button class="btn sm" onclick="wakeAction('restart_proxy')">⚙️ Proxy 再起動</button>
+      </div>
+
+      <details style="margin-top:12px">
+        <summary style="cursor:pointer;font-size:12px;color:var(--muted)">📜 24h Wake Bot 最新ログを表示</summary>
+        <div id="wake-logs" class="log-box">ログ読込中...</div>
+      </details>
+    </section>
+
+    <section class="card">
+      <h2>📌 永続ブックマーク &amp; セキュリティ</h2>
+      <div class="stat-box" style="margin-bottom:12px">
+        <div class="sub">このサイトの永続 URL (Cloud Shell 不要・24時間アクセス可能)</div>
+        <div class="row" style="justify-content:space-between;margin-top:6px">
+          <span id="portal-url-txt" class="mono" style="word-break:break-all;font-weight:700;color:var(--accent)">---</span>
+          <button class="btn sm" onclick="copyText('portal-url-txt')">コピー</button>
+        </div>
+      </div>
+      <ul style="margin:0;padding-left:18px;color:var(--muted);font-size:13px;line-height:1.75">
+        <li><b>スマホの「ホーム画面に追加」</b>やブックマークに登録しておけば、いつでも 1タップで開けます。</li>
+        <li>ログイン済み端末は <b>30日間自動ログイン</b>（HttpOnly + Secure Cookie 保護）。</li>
+        <li>東京フル管理パネル (<span class="mono">/panel/</span>) は <b>Google Cloud 内部プライベート VPC</b> 経由のみで通信し、インターネットへ直接公開されません。</li>
+        <li>無人 15分で東京サーバーが自動停止しても、このポータルは <b>24時間消えず</b>に残り続けます。</li>
+      </ul>
+      <div class="row" style="margin-top:14px">
+        <span class="badge ok">🔒 HTTPS 暗号化</span>
+        <span class="badge ok">🛡️ 256-bit 認証 + 総当たり保護</span>
+        <span class="badge ok">🚫 検索エンジン非公開</span>
+      </div>
+    </section>
+  </div>
+</main>
+
+<div id="toast" class="toast"></div>
+
+<script>
+const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+let bootStartedAt = 0;
+let autoPromptedReady = false;
+
+function toast(msg, isErr=false){
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.style.borderColor = isErr ? '#ef4444' : '#38bdf8';
+  el.style.display = 'block';
+  clearTimeout(window._tt);
+  window._tt = setTimeout(()=> el.style.display='none', 4500);
+}
+
+function copyText(id){
+  const txt = document.getElementById(id)?.textContent?.trim() || '';
+  if(!txt || txt === '---') return;
+  navigator.clipboard?.writeText(txt).then(()=> toast('コピーしました: ' + txt)).catch(()=> toast('コピーに失敗しました', true));
+}
+
+async function api(path, opts={}){
+  const res = await fetch(path, {
+    credentials: 'same-origin',
+    headers: {'Content-Type':'application/json', ...(opts.headers||{})},
+    ...opts,
+  });
+  if(res.status === 401){ location.reload(); throw new Error('再ログインが必要です'); }
+  const data = await res.json().catch(()=>({error:'JSON parse error'}));
+  if(!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+function renderStatus(d){
+  const vm = d.vm || {};
+  const dk = d.disk || {};
+  const b = d.billing || {};
+  const w = d.wake || {};
+  const st = vm.status || 'UNKNOWN';
+  const running = st === 'RUNNING';
+  const starting = st === 'PROVISIONING' || st === 'STAGING' || (running && !d.panel_ready);
+  const stopping = st === 'STOPPING' || st === 'SUSPENDING';
+  const sleeping = st === 'TERMINATED' || st === 'STOPPED' || st === 'SUSPENDED';
+
+  document.getElementById('vm-name').textContent = vm.instance || 'mc-hyper';
+  document.getElementById('vm-spec').textContent = `${vm.machine_type || 'c4d-standard-4'} · ${vm.zone || ''} · ${dk.disk_type || ''} ${dk.disk_size_gb || 40}GB`;
+
+  const topBadge = document.getElementById('top-vm-badge');
+  const head = document.getElementById('hero-headline');
+  const sub = document.getElementById('hero-sub');
+  const btnStart = document.getElementById('btn-start-vm');
+  const btnStop = document.getElementById('btn-stop-vm');
+  const btnPanel = document.getElementById('btn-open-panel');
+  const topPanel = document.getElementById('top-panel-btn');
+  const bootWrap = document.getElementById('boot-progress-wrap');
+
+  if(running && d.panel_ready){
+    topBadge.className = 'badge ok';
+    topBadge.textContent = '🟢 東京サーバー稼働中';
+    head.textContent = '🟢 東京 Zen 5 サーバー 稼働中！';
+    sub.textContent = 'フル管理パネル (コンソール / 4並列 / 自己修復 / 設定 / バックアップ) がすぐ開けます。';
+    btnStart.style.display = 'none';
+    btnPanel.style.display = 'inline-flex';
+    topPanel.style.display = 'inline-flex';
+    btnStop.style.display = 'inline-flex';
+    bootWrap.style.display = 'none';
+    if(bootStartedAt && !autoPromptedReady){
+      autoPromptedReady = true;
+      bootStartedAt = 0;
+      toast('🚀 東京サーバーの起動が完了しました！「フル管理パネルを開く」から操作できます！');
+    }
+  } else if(starting){
+    if(!bootStartedAt) bootStartedAt = Date.now();
+    const sec = Math.max(1, Math.floor((Date.now() - bootStartedAt)/1000));
+    topBadge.className = 'badge warn';
+    topBadge.textContent = '🚀 起動中...';
+    head.textContent = '🚀 東京 Zen 5 サーバーを起動中...';
+    sub.textContent = running ? 'VM 起動完了！Minecraft & フル管理パネルの応答を待機しています...' : `GCE インスタンスを立ち上げています (${st})...`;
+    btnStart.style.display = 'none';
+    btnPanel.style.display = 'none';
+    topPanel.style.display = 'none';
+    btnStop.style.display = 'inline-flex';
+    bootWrap.style.display = 'block';
+    document.getElementById('boot-step-label').textContent = running ? 'ステップ 2/2: 管理パネル & Minecraft 起動待機中...' : 'ステップ 1/2: 東京 GCE VM 起動中...';
+    document.getElementById('boot-elapsed').textContent = `${sec}秒経過`;
+    document.getElementById('boot-bar').style.width = `${Math.min(95, running ? 65 + Math.min(30, sec) : 25 + Math.min(35, sec))}%`;
+  } else if(stopping){
+    topBadge.className = 'badge warn';
+    topBadge.textContent = '⏹️ 停止処理中...';
+    head.textContent = '⏹️ ワールドを保存して安全停止中...';
+    sub.textContent = 'まもなく CPU/RAM 課金が完全にストップします。';
+    btnStart.style.display = 'none';
+    btnPanel.style.display = 'none';
+    topPanel.style.display = 'none';
+    btnStop.style.display = 'none';
+    bootWrap.style.display = 'none';
+  } else {
+    bootStartedAt = 0;
+    autoPromptedReady = false;
+    topBadge.className = 'badge sleep';
+    topBadge.textContent = sleeping ? '💤 スリープ中 (省エネ)' : `⚪ ${st}`;
+    head.textContent = '💤 東京サーバーはスリープ中 (CPU/RAM 課金 $0)';
+    sub.textContent = 'Switch フレンド欄から参加するか、下のボタンを 1タップすると約 30秒で自動起動します！';
+    btnStart.style.display = 'inline-flex';
+    btnPanel.style.display = 'none';
+    topPanel.style.display = 'none';
+    btnStop.style.display = 'none';
+    bootWrap.style.display = 'none';
+  }
+
+  // Connection info
+  const extIp = vm.external_ip || '';
+  const wakeIp = w.wake_ip || '';
+  document.getElementById('addr-java').textContent = (running && extIp) ? `${extIp}:25565` : (wakeIp ? `${wakeIp}:25565 (接続で自動起動)` : '(起動後に表示)');
+  document.getElementById('addr-bedrock').textContent = (running && extIp) ? `${extIp} (ポート 19132)` : '(起動後に表示 / Switchはフレンド欄から自動起動)';
+  document.getElementById('addr-switch').innerHTML = w.xbox_state === 'online'
+    ? `<span class="badge ok">🟢 24h 配信中 (${esc(w.gamertag || 'Bot')})</span>`
+    : w.xbox_state === 'awaiting_auth'
+      ? `<span class="badge warn">🟡 Xbox 認証コード待ち: ${esc(w.device_code)}</span>`
+      : `<span class="badge">⚪ ${esc(w.xbox_state || '確認中')}</span>`;
+
+  // Billing
+  const jpy = b.usd_jpy_rate || 152;
+  const r = b.rates || {};
+  const tr = b.trial || {};
+  const bd = b.breakdown || {};
+  const srcLabel = b.source === 'tokyo_live' ? '🟢 東京実測ライブ同期'
+    : b.source === 'wake_projected' ? '💤 停止中リアルタイム加算中'
+    : '⚙️ GCE 構成ベースライン';
+  const srcBadge = document.getElementById('bill-source-badge');
+  srcBadge.textContent = srcLabel;
+  srcBadge.className = 'badge ' + (b.source === 'tokyo_live' ? 'ok' : 'sleep');
+
+  document.getElementById('b-total-usd').textContent = `$${Number(b.total_usd || 0).toFixed(4)}`;
+  document.getElementById('b-total-jpy').textContent = `約 ${Number(b.total_jpy || 0).toFixed(1)} 円 (1$ = ${jpy}円)`;
+  document.getElementById('b-rem-usd').textContent = `$${Number(b.remaining_usd ?? 300).toFixed(2)}`;
+  document.getElementById('b-used-bar').style.width = `${Math.min(100, Number(b.used_pct || 0))}%`;
+  document.getElementById('b-rem-sub').textContent = `消費 ${Number(b.used_pct || 0).toFixed(2)}% | 残り約 ${Math.round(Number(b.remaining_jpy || 45600)).toLocaleString()} 円`;
+  document.getElementById('b-days-left').textContent = `残り ${tr.days_left ?? 90} 日`;
+  document.getElementById('b-playable').textContent = `残り純プレイ可能: 約 ${tr.playable_hours_left ?? '--'} 時間 (毎日 ${tr.playable_hours_per_day_left ?? '--'}h)`;
+  document.getElementById('b-rate-now').textContent = running ? `$${r.running_total_hr_usd ?? 0}/h (稼働中)` : `$${r.stopped_total_hr_usd ?? 0}/h (停止中)`;
+  document.getElementById('b-rate-sub').textContent = `稼働時: 約${r.running_total_hr_jpy ?? 0}円/h | 停止中: $${r.stopped_total_mo_usd ?? 0}/月`;
+
+  const ecoAlert = document.getElementById('eco-alert');
+  if((r.extra_disk_90d_savings_usd || 0) >= 5){
+    ecoAlert.style.display = 'block';
+    document.getElementById('eco-alert-text').textContent = `現在 ${dk.disk_iops} IOPS / ${dk.disk_throughput} MB/s のため停止中も超過課金中。無料ベースラインに戻すと 90日で $${r.extra_disk_90d_savings_usd} (約${Number(r.extra_disk_90d_savings_jpy || 0).toLocaleString()}円) 節約できます！`;
+  } else {
+    ecoAlert.style.display = 'none';
+  }
+
+  const rows = [
+    ['VM 計算 (CPU/RAM)', bd.compute_usd || 0],
+    ['ディスク容量', bd.disk_capacity_usd || 0],
+    ['Hyperdisk 超過IOPS', bd.disk_iops_usd || 0],
+    ['Hyperdisk 超過帯域', bd.disk_throughput_usd || 0],
+    ['外部 IPv4', bd.ip_usd || 0],
+    ['下り通信量 (Egress)', bd.egress_usd || 0],
+    ['24h Wake GW IPv4', bd.wake_gw_usd || 0],
+  ];
+  document.getElementById('b-breakdown-tbody').innerHTML = rows.map(([k, u])=> `<tr>
+    <td>${esc(k)}</td><td class="mono">$${Number(u).toFixed(4)}</td><td class="mono">約 ${(Number(u)*jpy).toFixed(1)}円</td>
+  </tr>`).join('');
+
+  document.getElementById('b-forecast-tbody').innerHTML = (b.forecasts_90d || []).map(f=> `<tr>
+    <td><b>${f.hours_per_day === 24 ? '24h つけっぱなし' : `毎日 ${f.hours_per_day}時間`}</b></td>
+    <td class="mono">$${Number(f.total_90d_usd).toFixed(2)}</td>
+    <td>${f.fits_in_300 ? '<span class="badge ok">✅ $300以内</span>' : '<span class="badge err">❌ 超過</span>'}</td>
+  </tr>`).join('');
+
+  // Wake Gateway
+  const xb = document.getElementById('wake-xbox-badge');
+  xb.className = 'badge ' + (w.xbox_state === 'online' ? 'ok' : w.xbox_state === 'awaiting_auth' ? 'warn' : '');
+  xb.textContent = w.xbox_state === 'online' ? '🟢 24h 配信中' : w.xbox_state === 'awaiting_auth' ? '🟡 認証待ち' : `⚪ ${w.xbox_state || '不明'}`;
+  document.getElementById('wake-svc-proxy').textContent = `Proxy: ${w.proxy_service || '?'}`;
+  document.getElementById('wake-svc-xbox').textContent = `Xbox Bot: ${w.xbox_service || '?'}`;
+  document.getElementById('wake-gamertag').textContent = `Bot: ${w.gamertag || '(未認証)'}`;
+
+  const cbox = document.getElementById('wake-code-box');
+  if(w.xbox_state === 'awaiting_auth' && w.device_code){
+    cbox.style.display = 'block';
+    document.getElementById('wake-auth-url').href = w.device_url;
+    document.getElementById('wake-auth-url').textContent = w.device_url;
+    document.getElementById('wake-auth-code').textContent = w.device_code;
+  } else {
+    cbox.style.display = 'none';
+  }
+  document.getElementById('wake-logs').textContent = (w.recent_logs || []).join('\n') || '(ログなし)';
+  document.getElementById('portal-url-txt').textContent = location.origin + '/';
+}
+
+async function refreshStatus(force=false){
+  try{
+    const d = await api('/portal/api/status' + (force ? '?force=1' : ''));
+    renderStatus(d);
+  }catch(e){ console.error(e); }
+}
+
+async function startTokyoVm(){
+  bootStartedAt = Date.now();
+  autoPromptedReady = false;
+  toast('🚀 東京メインサーバーの起動 API を送信中...');
+  try{
+    const r = await api('/portal/api/vm/start', {method:'POST', body:'{}'});
+    toast(r.message);
+    setTimeout(()=> refreshStatus(true), 1200);
+  }catch(e){ toast(e.message, true); }
+}
+
+async function stopTokyoVm(){
+  if(!confirm('全ワールドを安全保存して東京メインサーバーを停止しますか？（CPU/RAM 課金ストップ）')) return;
+  toast('⏻ 安全停止を実行中...');
+  try{
+    const r = await api('/portal/api/vm/stop', {method:'POST', body:'{}'});
+    toast(r.message);
+    setTimeout(()=> refreshStatus(true), 2000);
+  }catch(e){ toast(e.message, true); }
+}
+
+async function setDiskMode(mode){
+  if(!confirm('Hyperdisk を無停止で無料ベースライン (3000 IOPS / 140 MB/s) に変更しますか？')) return;
+  try{
+    const r = await api('/portal/api/disk', {method:'POST', body:JSON.stringify({mode})});
+    toast(r.message);
+    setTimeout(()=> refreshStatus(true), 1500);
+  }catch(e){ toast(e.message, true); }
+}
+
+async function wakeAction(action){
+  if(action === 'reauth_xbox' && !confirm('既存の Xbox 認証キャッシュを削除して新しい認証コードを発行しますか？')) return;
+  try{
+    const r = await api('/portal/api/wake-action', {method:'POST', body:JSON.stringify({action})});
+    toast(r.message);
+    setTimeout(()=> refreshStatus(true), 2500);
+  }catch(e){ toast(e.message, true); }
+}
+
+async function logout(){
+  await fetch('/portal/logout', {method:'POST', credentials:'same-origin'});
+  location.reload();
+}
+
+refreshStatus(true);
+setInterval(()=> refreshStatus(false), 3500);
+</script>
+</body>
+</html>

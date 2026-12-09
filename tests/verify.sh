@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# minecraft-gce v4 総合自動検証テスト (全 14 スイート)
+# minecraft-gce v4.7 総合自動検証テスト (全 17 スイート)
 # ==============================================================================
 set -euo pipefail
 
@@ -32,13 +32,13 @@ STARTUP_BYTES=$(wc -c <"$ROOT_DIR/scripts/vm-startup.sh")
 [[ "$STARTUP_BYTES" -lt 240000 ]] || { echo "[FAIL] vm-startup.sh exceeds 240KB: $STARTUP_BYTES" >&2; exit 1; }
 echo "  OK: vm-startup.sh size = ${STARTUP_BYTES} bytes (< 256 KiB GCE limit)"
 
-echo "[TEST 2] vm-files/ 全 11 Python モジュール構文コンパイル + vm-startup.sh 埋め込みシェルスクリプト検証..."
+echo "[TEST 2] vm-files/ 全 12 Python モジュール構文コンパイル + vm-startup.sh 埋め込みシェルスクリプト検証..."
 python3 - "$ROOT_DIR" "$TMP_DIR" <<'PYEOF'
 import glob, os, py_compile, re, subprocess, sys
 
 root, tmp = sys.argv[1], sys.argv[2]
 py_files = sorted(glob.glob(os.path.join(root, "vm-files", "*.py")))
-assert len(py_files) == 11, f"Expected 11 python modules in vm-files/, found {len(py_files)}"
+assert len(py_files) == 12, f"Expected 12 python modules in vm-files/, found {len(py_files)}"
 for p in py_files:
     py_compile.compile(p, doraise=True)
     print(f"  OK (py): {os.path.basename(p)}")
@@ -562,16 +562,16 @@ bash -c '
 '
 echo "  OK: deploy.sh バリデーション & ディスク判定合格！"
 
-echo "[TEST 12] mc-gce.sh: v4.6 ULTRA コマンド群ヘルプ確認..."
+echo "[TEST 12] mc-gce.sh: v4.7 ULTRA コマンド群ヘルプ確認..."
 HELP_OUT=$(bash "$ROOT_DIR/mc-gce.sh" --help)
-for sub in setup-ultimate web turbo disk-eco disk-boost heal servers setup-switch setup-wake static-ip upgrade vms; do
+for sub in setup-ultimate setup-portal portal web turbo disk-eco disk-boost heal servers setup-switch setup-wake static-ip upgrade vms; do
   grep -q "$sub" <<<"$HELP_OUT"
 done
-echo "  OK: mc-gce.sh v4.6 ULTRA 全コマンド確認合格！"
+echo "  OK: mc-gce.sh v4.7 ULTRA 全コマンド確認合格！"
 
 echo "[TEST 13] cloudshell-bundle.sh: 自己展開 & 整合性確認..."
 HOME="$TMP_DIR/fake_home" bash "$ROOT_DIR/cloudshell-bundle.sh" --extract-only >/dev/null
-for rel in deploy.sh mc-gce.sh README.md scripts/vm-startup.sh scripts/vm-shutdown.sh scripts/wake-gateway-startup.sh vm-files/mc_wake_proxy.py vm-files/mc_turbo.py; do
+for rel in deploy.sh mc-gce.sh README.md scripts/vm-startup.sh scripts/vm-shutdown.sh scripts/wake-gateway-startup.sh vm-files/mc_wake_proxy.py vm-files/mc_wake_portal.py vm-files/mc-wake-portal-ui.html vm-files/mc_turbo.py; do
   [[ -f "$TMP_DIR/fake_home/minecraft-gce/$rel" ]]
 done
 echo "  OK: cloudshell-bundle.sh 展開合格！"
@@ -671,6 +671,187 @@ assert abs(cal["total_usd"] - 5.55) < 0.01
 print("  OK: 高精度東京実SKU課金・停止中ギャップ・Egress・90日予測・公式校正テスト完全合格！")
 PYEOF
 
+echo "[TEST 17] mc_wake_portal.py & mc_panel.py v4.7: 24時間永続ポータル・VPC限定ガード・総当たり保護・停止中課金加算・ストリーム透過プロキシテスト..."
+python3 - "$ROOT_DIR/vm-files" "$TMP_DIR" <<'PYEOF'
+import http.client, http.server, json, os, socketserver, sys, threading, time, urllib.error, urllib.request
+sys.path.insert(0, sys.argv[1])
+tmp = sys.argv[2]
+
+import mc_panel as panel
+import mc_wake_portal as portal
+
+# 1) mc_panel.py プライベート VPC / ループバック IP ガード検証
+assert panel.is_allowed_client_ip("127.0.0.1") is True
+assert panel.is_allowed_client_ip("::1") is True
+assert panel.is_allowed_client_ip("10.138.0.2") is True
+assert panel.is_allowed_client_ip("172.16.5.4") is True
+assert panel.is_allowed_client_ip("192.168.1.10") is True
+assert panel.is_allowed_client_ip("34.82.100.1") is False
+assert panel.is_allowed_client_ip("8.8.8.8") is False
+
+# 2) 東京 mc-panel 模擬アップストリーム起動 (ストリームDL + 認証ヘッダ検証)
+TEST_TOKEN = "super_secret_v47_portal_token_123456"
+up_state = {"poweroff_called": False, "last_token": ""}
+BIG_BLOB = b"GZDATA01" * 65536  # 512 KiB
+
+class MockTokyoPanel(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        up_state["last_token"] = self.headers.get("X-MC-Token", "")
+        if self.path == "/api/healthz":
+            b = b'{"ok": true, "version": "4.7"}'
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b); return
+        if up_state["last_token"] != TEST_TOKEN:
+            self.send_response(401); self.end_headers(); return
+        if self.path == "/":
+            b = b"<html><body>TOKYO_FULL_PANEL_8TABS</body></html>"
+            self.send_response(200); self.send_header("Content-Type", "text/html"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b); return
+        if self.path == "/api/overview":
+            b = json.dumps({"ok": True, "slots": [{"id": "main"}]}).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b); return
+        if self.path == "/api/billing":
+            b = json.dumps({"total_usd": 1.25, "total_jpy": 190.0, "remaining_usd": 298.75, "remaining_jpy": 45410, "used_pct": 0.42, "usd_jpy_rate": 152, "credit_total_usd": 300, "breakdown": {"compute_usd": 1.0, "disk_capacity_usd": 0.1, "disk_iops_usd": 0.0, "disk_throughput_usd": 0.0, "ip_usd": 0.05, "egress_usd": 0.0, "wake_gw_usd": 0.1, "total_stopped_hours": 10.0}, "trial": {"start_epoch": int(time.time()) - 86400, "days_left": 89.0}, "rates": {"running_total_hr_usd": 0.25, "stopped_total_hr_usd": 0.0105, "stopped_total_mo_usd": 7.65}, "forecasts_90d": []}).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b); return
+        if self.path.startswith("/api/backups/download"):
+            self.send_response(200); self.send_header("Content-Type", "application/gzip"); self.send_header("Content-Length", str(len(BIG_BLOB))); self.end_headers(); self.wfile.write(BIG_BLOB); return
+        self.send_response(404); self.end_headers()
+    def do_POST(self):
+        if self.headers.get("X-MC-Token", "") != TEST_TOKEN:
+            self.send_response(401); self.end_headers(); return
+        if self.path == "/api/timer":
+            up_state["poweroff_called"] = True
+            b = b'{"ok": true}'
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b); return
+        self.send_response(404); self.end_headers()
+
+up_srv = socketserver.TCPServer(("127.0.0.1", 0), MockTokyoPanel)
+up_port = up_srv.server_address[1]
+threading.Thread(target=up_srv.serve_forever, daemon=True).start()
+
+# 3) mc_wake_portal モック設定
+portal.PORTAL_TOKEN = TEST_TOKEN
+portal.TARGET_PANEL_PORT = up_port
+portal.WAKE_DIR = os.path.join(tmp, "wake_dir")
+os.makedirs(portal.WAKE_DIR, exist_ok=True)
+portal.BILLING_CACHE_FILE = os.path.join(portal.WAKE_DIR, "billing_cache.json")
+portal.XBOX_LOG_PATH = os.path.join(portal.WAKE_DIR, "mc-wake-xbox.log")
+portal.RATE_LIMITER = portal.AuthRateLimiter(max_fails=3, window_sec=300, lock_sec=600)
+
+open(portal.XBOX_LOG_PATH, "w").write(
+    "To sign in, use a web browser to open the page https://www.microsoft.com/link and enter the code ABCD-1234 to authenticate.\n"
+)
+# 24時間前にキャッシュされた課金台帳を用意
+now_ts = int(time.time())
+open(portal.BILLING_CACHE_FILE, "w").write(json.dumps({
+    "cached_at": now_ts - 86400,
+    "usd_jpy_rate": 152.0,
+    "credit_total_usd": 300.0,
+    "total_usd": 1.0000,
+    "breakdown": {"compute_usd": 0.9, "disk_capacity_usd": 0.05, "disk_iops_usd": 0.0, "disk_throughput_usd": 0.0, "ip_usd": 0.0, "egress_usd": 0.0, "wake_gw_usd": 0.05, "total_stopped_hours": 0.0},
+    "trial": {"start_epoch": now_ts - 86400 * 5},
+    "forecasts_90d": [],
+}))
+
+vm_state = {"status": "TERMINATED"}
+portal.describe_tokyo_vm = lambda force_refresh=False: {
+    "project": "test-proj", "zone": "asia-northeast1-b", "instance": "mc-hyper",
+    "status": vm_state["status"], "machine_type": "c4d-standard-4",
+    "external_ip": "34.146.1.2" if vm_state["status"] == "RUNNING" else "",
+    "internal_ip": "127.0.0.1" if vm_state["status"] == "RUNNING" else "",
+    "is_spot": False, "disk_name": "mc-hyper", "error": "",
+}
+portal.describe_tokyo_disk = lambda disk_name="", force_refresh=False: {
+    "disk_name": "mc-hyper", "disk_type": "hyperdisk-balanced",
+    "disk_size_gb": 40, "disk_iops": 3000, "disk_throughput": 140,
+}
+portal.check_tokyo_static_ip = lambda force_refresh=False: False
+portal.get_self_external_ip = lambda: "34.82.99.88"
+portal._svc_state = lambda name: "active"
+def fake_start():
+    vm_state["status"] = "RUNNING"
+    return {"ok": True, "message": "started"}
+portal.start_tokyo_vm = fake_start
+
+p_srv = portal.ThreadedHTTPServer(("127.0.0.1", 0), portal.WakePortalHandler)
+p_port = p_srv.server_address[1]
+threading.Thread(target=p_srv.serve_forever, daemon=True).start()
+
+def raw_req(method, path, headers=None, body=None):
+    c = http.client.HTTPConnection("127.0.0.1", p_port, timeout=5)
+    c.request(method, path, body=body, headers=headers or {})
+    r = c.getresponse()
+    data = r.read()
+    hdrs = dict(r.getheaders())
+    c.close()
+    return r.status, hdrs, data
+
+try:
+    # a) robots.txt & healthz
+    st, _, bd = raw_req("GET", "/robots.txt")
+    assert st == 200 and b"Disallow: /" in bd
+    st, _, bd = raw_req("GET", "/portal/api/healthz")
+    assert st == 200 and json.loads(bd)["version"] == "4.7"
+
+    # b) 未認証アクセス拒否 (401)
+    st, _, _ = raw_req("GET", "/portal/api/status")
+    assert st == 401
+    st, _, _ = raw_req("GET", "/panel/api/overview")
+    assert st == 401
+
+    # c) 総当たり攻撃ロックアウト (3回失敗 -> 429)
+    for _ in range(3):
+        st, _, _ = raw_req("GET", "/portal/api/status", headers={"X-MC-Token": "wrong", "X-Forwarded-For": "203.0.113.99"})
+    assert st == 429, f"Expected 429 lockout, got {st}"
+    # ロックされた IP は正しいトークンでもブロック
+    st, _, _ = raw_req("GET", "/portal/api/status", headers={"X-MC-Token": TEST_TOKEN, "X-Forwarded-For": "203.0.113.99"})
+    assert st == 429
+
+    # d) ?token=... 初回アクセス -> 302 で URL からトークン消去 + HttpOnly Cookie 付与
+    st, hdrs, _ = raw_req("GET", f"/?token={TEST_TOKEN}", headers={"X-Forwarded-Proto": "https"})
+    assert st == 302 and hdrs.get("Location") == "/"
+    ck = hdrs.get("Set-Cookie", "")
+    assert "HttpOnly" in ck and "Secure" in ck and f"mc_panel_token={TEST_TOKEN}" in ck
+    cookie_hdr = {"Cookie": f"mc_panel_token={TEST_TOKEN}"}
+
+    # e) 停止中の 24h ポータル API: 停止中24h分のディスク($0.1315) + Wake IP($0.12) = +$0.2515 自動加算 & Xbox コード抽出
+    st, _, bd = raw_req("GET", "/portal/api/status", headers=cookie_hdr)
+    assert st == 200
+    obj = json.loads(bd)
+    assert obj["vm"]["status"] == "TERMINATED" and obj["panel_ready"] is False
+    assert obj["billing"]["source"] == "wake_projected"
+    assert abs(obj["billing"]["total_usd"] - 1.2515) < 0.01, f"Unexpected projected total: {obj['billing']['total_usd']}"
+    assert obj["wake"]["xbox_state"] == "awaiting_auth" and obj["wake"]["device_code"] == "ABCD-1234"
+
+    # f) 停止中の /panel/ -> 503 スリープ案内画面、/panel/api/* -> 503 sleeping JSON
+    st, _, bd = raw_req("GET", "/panel/", headers=cookie_hdr)
+    assert st == 503 and "スリープ中".encode("utf-8") in bd
+    st, _, bd = raw_req("GET", "/panel/api/overview", headers=cookie_hdr)
+    assert st == 503 and json.loads(bd)["sleeping"] is True
+
+    # g) 1クリック起動 -> /panel リダイレクト & ストリーム透過プロキシ (HTML / API / 512KB バックアップDL)
+    st, _, _ = raw_req("POST", "/portal/api/vm/start", headers=cookie_hdr, body=b"{}")
+    assert st == 200 and vm_state["status"] == "RUNNING"
+    st, hdrs, _ = raw_req("GET", "/panel", headers=cookie_hdr)
+    assert st == 302 and hdrs.get("Location") == "/panel/"
+    st, hdrs, bd = raw_req("GET", "/panel/", headers=cookie_hdr)
+    assert st == 200 and b"TOKYO_FULL_PANEL_8TABS" in bd and hdrs.get("X-Robots-Tag") == "noindex, nofollow"
+    st, _, bd = raw_req("GET", "/panel/api/overview", headers=cookie_hdr)
+    assert st == 200 and json.loads(bd)["ok"] is True and up_state["last_token"] == TEST_TOKEN
+    st, _, bd = raw_req("GET", "/panel/api/backups/download?name=big.tar.gz", headers=cookie_hdr)
+    assert st == 200 and bd == BIG_BLOB
+
+    # h) 安全停止 (東京 mc-panel へ graceful poweroff 連携) & ログアウト
+    st, _, bd = raw_req("POST", "/portal/api/vm/stop", headers=cookie_hdr, body=b"{}")
+    assert st == 200 and up_state["poweroff_called"] is True
+    st, hdrs, _ = raw_req("POST", "/portal/logout", headers=cookie_hdr)
+    assert st == 200 and "Max-Age=0" in hdrs.get("Set-Cookie", "")
+finally:
+    p_srv.shutdown()
+    up_srv.shutdown()
+
+print("  OK: 24h永続ポータル・VPC限定ガード・総当たり保護・停止中課金加算・ストリームプロキシ完全合格！")
+PYEOF
+
 echo "=================================================================="
-echo " ✅ 全 16 スイートの v4.6 ULTRA 総合自動検証テストに完全合格しました！"
+echo " ✅ 全 17 スイートの v4.7 ULTRA + 24h永続ポータル 総合自動検証テストに完全合格しました！"
 echo "=================================================================="

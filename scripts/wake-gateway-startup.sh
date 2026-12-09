@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Google Cloud 24時間常駐 Wake-on-Join ゲートウェイ (e2-micro 常時無料枠用)
+# Google Cloud 24時間常駐 Wake-on-Join & 永続 Web ポータル (e2-micro 常時無料枠用)
 # - サーバー停止中でも Switch フレンド欄に「プレイ中 (参加で自動起動!)」を表示
 # - フレンド追加後 20 秒以内に自動承認＆自動でワールド招待を送信
 # - プレイヤー参加を検知した瞬間だけ東京メイン VM を GCE API で自動起動！
+# - Caddy 2 自動 HTTPS + 24h ブックマーク可能管理ポータル (mc-wake-portal.service)
 # ==============================================================================
 set -euo pipefail
 
@@ -23,10 +24,34 @@ TARGET_INSTANCE="$(get_meta "target-instance" "mc-hyper")"
 WORLD_SLEEP_TITLE="$(get_meta "sleep-title" "💤 スリープ中 - 参加で東京サーバー自動起動！")"
 WAKE_DIR="/opt/mc-wake"
 
+# e2-micro (1GB RAM) の安定稼働のため 1GB スワップを安全確保
+if [[ -z "$(swapon --show --noheadings 2>/dev/null || true)" ]] && [[ ! -f /swapfile ]]; then
+  echo "[SWAP] e2-micro 安定化のため 1GB スワップを作成中..."
+  fallocate -l 1G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=1024 status=none
+  chmod 600 /swapfile
+  mkswap /swapfile >/dev/null
+  swapon /swapfile
+  grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >>/etc/fstab
+  sysctl -w vm.swappiness=10 >/dev/null 2>&1 || true
+  echo 'vm.swappiness=10' >/etc/sysctl.d/99-mc-wake-swap.conf
+fi
+
 export DEBIAN_FRONTEND=noninteractive
 if ! command -v java >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
   apt-get update -qq
-  apt-get install -y -qq openjdk-21-jre-headless curl python3 ca-certificates
+  apt-get install -y -qq openjdk-21-jre-headless curl python3 ca-certificates gnupg debian-keyring debian-archive-keyring apt-transport-https
+fi
+
+# Caddy 2 (公式安定版リポジトリ: 自動 Let's Encrypt / ZeroSSL HTTPS リバースプロキシ)
+if ! command -v caddy >/dev/null 2>&1; then
+  echo "[CADDY] 自動 HTTPS サーバー Caddy 2 を導入中..."
+  apt-get update -qq || true
+  apt-get install -y -qq debian-keyring debian-archive-keyring apt-transport-https curl gnupg >/dev/null 2>&1 || true
+  if curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg 2>/dev/null; then
+    curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' >/etc/apt/sources.list.d/caddy-stable.list 2>/dev/null || true
+    apt-get update -qq || true
+    apt-get install -y -qq caddy || true
+  fi
 fi
 
 mkdir -p "$WAKE_DIR"
@@ -38,7 +63,7 @@ import hashlib, json, os, sys, urllib.request
 
 wake_dir = sys.argv[1]
 dest = os.path.join(wake_dir, "MCXboxBroadcastStandalone.jar")
-ua = "minecraft-gce-wake/4.0"
+ua = "minecraft-gce-wake/4.7"
 
 def get(url, hdrs=None):
     h = {"User-Agent": ua}
@@ -117,7 +142,87 @@ config-version: 9
 EOF
 fi
 
-# mc-wake-proxy.py が外部から配置されていれば systemd 登録
+# 24h 自動 HTTPS 構成ヘルパー (sslip.io -> nip.io -> 自己署名TLS 3段自動フォールバック)
+cat >"${WAKE_DIR}/configure-caddy.sh" <<'CADDY_HELPER'
+#!/usr/bin/env bash
+set -euo pipefail
+
+CUSTOM_DOMAIN="${1:-}"
+WAKE_DIR="/opt/mc-wake"
+EXT_IP=$(curl -fsS --max-time 3 -H "Metadata-Flavor: Google" \
+  "http://metadata.google.internal/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip" 2>/dev/null || true)
+
+if [[ -z "$EXT_IP" ]]; then
+  echo "[ERROR] mc-wake の外部 IP が取得できませんでした。" >&2
+  exit 1
+fi
+
+if ! command -v caddy >/dev/null 2>&1; then
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq >&2
+  apt-get install -y -qq debian-keyring debian-archive-keyring apt-transport-https curl gnupg >&2
+  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' >/etc/apt/sources.list.d/caddy-stable.list
+  apt-get update -qq >&2
+  apt-get install -y -qq caddy >&2
+fi
+
+write_caddy_domain() {
+  local dom="$1" tls_line="$2"
+  cat >/etc/caddy/Caddyfile <<EOF
+{
+  admin off
+}
+
+${dom} {
+  ${tls_line}
+  encode zstd gzip
+  reverse_proxy 127.0.0.1:8780 {
+    flush_interval -1
+    header_up X-Forwarded-Proto https
+  }
+}
+EOF
+  systemctl enable --now caddy.service >/dev/null 2>&1 || true
+  systemctl reload caddy.service 2>/dev/null || systemctl restart caddy.service
+}
+
+test_https_domain() {
+  local dom="$1"
+  for _ in $(seq 1 12); do
+    if curl -fsS --max-time 4 "https://${dom}/portal/api/healthz" 2>/dev/null | grep -qE '"ok":[[:space:]]*true'; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+
+IP_DASH="${EXT_IP//./-}"
+CANDIDATES=()
+if [[ -n "$CUSTOM_DOMAIN" ]]; then
+  CANDIDATES=("$CUSTOM_DOMAIN")
+else
+  CANDIDATES=("${IP_DASH}.sslip.io" "${IP_DASH}.nip.io")
+fi
+
+for dom in "${CANDIDATES[@]}"; do
+  write_caddy_domain "$dom" ""
+  if test_https_domain "$dom"; then
+    printf '%s\n' "$dom" >"${WAKE_DIR}/portal.domain"
+    echo "HTTPS_TRUSTED|${dom}"
+    exit 0
+  fi
+done
+
+# フォールバック: パブリック ACME 制限時は自己署名 TLS (HTTPS 暗号化は維持)
+write_caddy_domain "https://${EXT_IP}" "tls internal"
+printf '%s\n' "$EXT_IP" >"${WAKE_DIR}/portal.domain"
+echo "HTTPS_INTERNAL|${EXT_IP}"
+CADDY_HELPER
+chmod +x "${WAKE_DIR}/configure-caddy.sh"
+
+# systemd サービス群登録
 cat >/etc/systemd/system/mc-wake-proxy.service <<EOF
 [Unit]
 Description=Minecraft GCE Wake-on-Join Signaling Proxy
@@ -135,6 +240,32 @@ Environment="WAKE_LISTEN_HOST=127.0.0.1"
 Environment="WAKE_LISTEN_PORT=19132"
 Environment="WAKE_JAVA_PORT=25565"
 ExecStart=/usr/bin/python3 ${WAKE_DIR}/mc-wake-proxy.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+cat >/etc/systemd/system/mc-wake-portal.service <<EOF
+[Unit]
+Description=Minecraft GCE 24/7 Always-On Web Command Portal (127.0.0.1:8780)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=${WAKE_DIR}
+Environment="TARGET_PROJECT=${TARGET_PROJECT}"
+Environment="TARGET_ZONE=${TARGET_ZONE}"
+Environment="TARGET_INSTANCE=${TARGET_INSTANCE}"
+Environment="TARGET_PANEL_PORT=8765"
+Environment="MC_PORTAL_HOST=127.0.0.1"
+Environment="MC_PORTAL_PORT=8780"
+Environment="MC_WAKE_DIR=${WAKE_DIR}"
+Environment="MC_PORTAL_UI=${WAKE_DIR}/mc-wake-portal-ui.html"
+Environment="MC_PORTAL_SECURE_COOKIE=1"
+ExecStart=/usr/bin/python3 ${WAKE_DIR}/mc-wake-portal.py
 Restart=always
 RestartSec=3
 
@@ -165,6 +296,9 @@ systemctl daemon-reload
 if [[ -f "${WAKE_DIR}/mc-wake-proxy.py" ]]; then
   systemctl enable --now mc-wake-proxy.service
 fi
+if [[ -f "${WAKE_DIR}/mc-wake-portal.py" ]]; then
+  systemctl enable --now mc-wake-portal.service
+fi
 systemctl enable --now mc-wake-xbox.service
 touch "${WAKE_DIR}/.ready"
-echo "[OK] Wake-on-Join ゲートウェイ準備完了！"
+echo "[OK] Wake-on-Join & 24h Portal ゲートウェイ準備完了！"

@@ -38,8 +38,11 @@ usage() {
   cat <<'EOF'
 使い方: bash mc-gce.sh [--vm <VM名>] <コマンド> [引数]
 
-★ v4 新機能・管理コマンド:
-  setup-ultimate               ★最強おすすめ90日構成を一発構築 (v4.6 ULTRA + 15分無人自動停止 + disk-eco + 4vCPU調整 + 24h Wake-on-Join)
+★ v4.7 新機能・管理コマンド:
+  setup-ultimate               ★最強おすすめ90日構成を一発構築 (v4.7 ULTRA + 15分無人停止 + disk-eco + 4vCPU + 24h Wake-on-Join + 24h永続HTTPSサイト)
+  setup-portal [オプション]    ★24時間常駐・ブックマーク可能 HTTPS 管理サイトを mc-wake に構築 (Cloud Shell 不要・停止中も常時閲覧＆1タップ起動!)
+                               オプション: --url / --status / --domain <独自ドメイン> / --rotate-token / --destroy
+  portal                       24時間常駐 管理サイトの永続 URL とワンタップログインリンクを即座に表示 (setup-portal --url)
   web [ポート]                 総合 Web 管理サイトを安全な SSH トンネルで起動 (既定: 8080 / Cloud Shell Web Preview 対応)
   turbo [--pregen [半径]|--report]
                                6層 ULTRA 限界高速化 (カーネル/NVMe/64MB UDP/DDR5先読み/7設定/任意Chunky事前生成) を即時実行
@@ -53,7 +56,7 @@ usage() {
   setup-wake [オプション]      停止中でも Switch フレンドに「プレイ中」表示＆参加で自動起動する 24h Wake-on-Join GW を構築
                                オプション: --resize-4vcpu / --status / --reauth / --destroy
   static-ip [on|off|status]    GCE 固定外部 IP の有効化（無停止昇格対応）・解除・状態確認
-  upgrade                      既存の VM をワールド保持のまま最新 v4.6 ULTRA へ自動アップグレード
+  upgrade                      既存の VM をワールド保持のまま最新 v4.7 ULTRA へ自動アップグレード
   vms                          プロジェクト内の全 VM と稼働 vCPU 合計 (/ 8 vCPU 無料上限) を一覧表示
 
 基本操作:
@@ -178,7 +181,7 @@ PYEOF
 }
 
 upgrade_vm_to_v4() {
-  echo "[UPGRADE] VM (${INSTANCE_NAME} @ ${ZONE}) を最新 v4.6 ULTRA (高精度課金監視・6層限界高速化・Web管理・10項目自己修復・4並列) へ更新中..."
+  echo "[UPGRADE] VM (${INSTANCE_NAME} @ ${ZONE}) を最新 v4.7 ULTRA (24h永続ポータル対応・高精度課金監視・6層限界高速化・10項目自己修復・4並列) へ更新中..."
   # ファイアウォールも 4 並列ポート対応へ自動拡張
   if gcloud compute firewall-rules describe "$FIREWALL_RULE" --project="$PROJECT_ID" >/dev/null 2>&1; then
     gcloud compute firewall-rules update "$FIREWALL_RULE" \
@@ -195,12 +198,12 @@ upgrade_vm_to_v4() {
   gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
     --command="sudo bash /tmp/mc-startup-v4.sh && rm -f /tmp/mc-startup-v4.sh" --quiet
   sync_billing_meta
-  echo "[OK] VM の v4.6 ULTRA アップグレードが完了しました！（ワールドデータは完全保持されています）"
+  echo "[OK] VM の v4.7 ULTRA アップグレードが完了しました！（ワールドデータは完全保持されています）"
 }
 
 ensure_vm_v4() {
   if gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
-    --command="test -x /usr/local/bin/mc-panel.py && test -x /usr/local/bin/mc-healer.py && test -x /usr/local/bin/mc-turbo && test -x /usr/local/bin/mc-billing.py" --quiet >/dev/null 2>&1; then
+    --command="test -x /usr/local/bin/mc-panel.py && test -x /usr/local/bin/mc-healer.py && test -x /usr/local/bin/mc-turbo && test -x /usr/local/bin/mc-billing.py && grep -q 'is_allowed_client_ip' /opt/mc-tools/mc_panel.py 2>/dev/null" --quiet >/dev/null 2>&1; then
     return 0
   fi
   upgrade_vm_to_v4
@@ -317,6 +320,13 @@ PYEOF
       echo "[ERROR] ポート番号は 1024〜65535 で指定してください: ${LOCAL_PORT}" >&2
       exit 1
     fi
+    # 24時間常駐ポータルが構築済みなら URL も併記
+    WAKE_DOM=$(gcloud compute ssh "mc-wake" --project="$PROJECT_ID" --zone="us-west1-b" \
+      --command="cat /opt/mc-wake/portal.domain 2>/dev/null || true" --quiet 2>/dev/null | tr -d '\r\n' || true)
+    if [[ -n "$WAKE_DOM" ]]; then
+      echo "💡 ヒント: 24時間常駐ブックマークサイトが稼働中です → https://${WAKE_DOM}/"
+      echo "   (URL・ワンタップリンク確認は: bash mc-gce.sh portal)"
+    fi
     ensure_vm_running
     ensure_vm_v4
     sync_billing_meta
@@ -343,19 +353,251 @@ PYEOF
       -4 -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L "127.0.0.1:${LOCAL_PORT}:127.0.0.1:8765"
     ;;
 
+  portal)
+    require_project
+    exec bash "${SCRIPT_DIR}/mc-gce.sh" --vm "$INSTANCE_NAME" setup-portal --url
+    ;;
+
+  setup-portal)
+    require_project
+    WAKE_NAME="mc-wake"
+    WAKE_ZONE="us-west1-b"
+    WAKE_REGION="us-west1"
+    WAKE_IP_NAME="mc-wake-ip"
+    PORTAL_FW="allow-minecraft-wake-portal"
+    INTERNAL_FW="allow-minecraft-panel-internal"
+    PORTAL_MODE="install"
+    CUSTOM_DOMAIN=""
+    ROTATE_TOKEN="false"
+    NO_TOKYO_START="false"
+    PRESET_TOKEN=""
+
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --url) PORTAL_MODE="url"; shift ;;
+        --status) PORTAL_MODE="status"; shift ;;
+        --destroy) PORTAL_MODE="destroy"; shift ;;
+        --rotate-token) ROTATE_TOKEN="true"; shift ;;
+        --no-tokyo-start) NO_TOKYO_START="true"; shift ;;
+        --domain)
+          CUSTOM_DOMAIN="${2:-}"
+          if [[ -z "$CUSTOM_DOMAIN" ]] || ! [[ "$CUSTOM_DOMAIN" =~ ^[A-Za-z0-9.-]+$ ]]; then
+            echo "[ERROR] 不正なドメイン形式です: ${CUSTOM_DOMAIN}" >&2
+            exit 1
+          fi
+          shift 2
+          ;;
+        --token)
+          PRESET_TOKEN="${2:-}"
+          shift 2
+          ;;
+        -h|--help)
+          echo "使い方: bash mc-gce.sh setup-portal [--url|--status|--domain <独自ドメイン>|--rotate-token|--destroy]"
+          exit 0
+          ;;
+        *) echo "[ERROR] 不明なオプション: $1" >&2; exit 1 ;;
+      esac
+    done
+
+    if [[ "$PORTAL_MODE" == "destroy" ]]; then
+      echo "[PORTAL] 24時間常駐 Web ポータル (HTTPS / Caddy) を停止・解除します..."
+      gcloud compute firewall-rules delete "$PORTAL_FW" --project="$PROJECT_ID" --quiet 2>/dev/null || true
+      gcloud compute firewall-rules delete "$INTERNAL_FW" --project="$PROJECT_ID" --quiet 2>/dev/null || true
+      if gcloud compute instances describe "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" >/dev/null 2>&1; then
+        gcloud compute ssh "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" --command="
+          sudo systemctl disable --now mc-wake-portal.service caddy.service 2>/dev/null || true
+          sudo rm -f /opt/mc-wake/portal.domain
+        " --quiet 2>/dev/null || true
+      fi
+      echo "[OK] 24時間常駐 Web ポータルを無効化しました（Wake-on-Join Switch 配信は継続します）。"
+      exit 0
+    fi
+
+    WAKE_ST=$(gcloud compute instances describe "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" \
+      --format='get(status)' 2>/dev/null || echo "NOT_FOUND")
+    if [[ "$WAKE_ST" == "NOT_FOUND" ]]; then
+      echo "=================================================================="
+      echo " ℹ️  24時間常駐ゲートウェイ (${WAKE_NAME}) がまだ構築されていません"
+      echo "=================================================================="
+      echo "  以下の一発コマンドで「15分無人停止 + disk-eco + 4vCPU + 24h Wake-on-Join"
+      echo "  + 24時間常駐ブックマーク HTTPS サイト」をすべて自動構築できます:"
+      echo "    bash mc-gce.sh setup-ultimate"
+      echo "=================================================================="
+      exit 1
+    fi
+
+    if [[ "$PORTAL_MODE" == "url" ]] || [[ "$PORTAL_MODE" == "status" ]]; then
+      if [[ "$WAKE_ST" != "RUNNING" ]]; then
+        echo "[WARN] ${WAKE_NAME} は現在停止中 (${WAKE_ST}) です。'bash mc-gce.sh setup-portal' で起動・再構成してください。"
+        exit 1
+      fi
+      P_DOM=$(gcloud compute ssh "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" \
+        --command="sudo cat /opt/mc-wake/portal.domain 2>/dev/null || true" --quiet | tr -d '\r\n')
+      P_TOK=$(gcloud compute ssh "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" \
+        --command="sudo cat /opt/mc-wake/portal.token 2>/dev/null || true" --quiet | tr -d '\r\n')
+      if [[ -z "$P_DOM" ]] || [[ -z "$P_TOK" ]]; then
+        echo "[INFO] 24時間常駐 Web ポータルは未構成です。'bash mc-gce.sh setup-portal' を実行してください。"
+        exit 1
+      fi
+      echo "=================================================================="
+      echo " 🌐 24時間常駐 永続 Web 管理ポータル (Cloud Shell 不要 / 停止中も常時OK)"
+      echo "=================================================================="
+      echo "  📌 永続ブックマーク URL :"
+      echo "     https://${P_DOM}/"
+      echo ""
+      echo "  🔑 初回ワンタップログイン URL (1回開くと 30日間自動ログイン):"
+      echo "     https://${P_DOM}/?token=${P_TOK}"
+      echo ""
+      echo "  🔐 アクセストークン : ${P_TOK}"
+      echo "=================================================================="
+      if [[ "$PORTAL_MODE" == "status" ]]; then
+        gcloud compute ssh "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" \
+          --command="printf '  サービス状態: '; sudo systemctl is-active mc-wake-portal caddy mc-wake-proxy mc-wake-xbox | tr '\n' ' '; echo ''" --quiet || true
+      fi
+      exit 0
+    fi
+
+    echo "=================================================================="
+    echo " 🌐 24時間常駐・ブックマーク可能 HTTPS Web 管理サイト構築 (v4.7)"
+    echo "   - Cloud Shell を閉じても / 東京サーバー停止中でも 24時間アクセス可能"
+    echo "   - mc-wake (常時無料枠 e2-micro) に自動 HTTPS + 256-bit 認証を設置"
+    echo "   - 東京フル8タブ管理パネルはプライベート VPC 経由で安全透過接続"
+    echo "=================================================================="
+
+    if [[ "$WAKE_ST" != "RUNNING" ]]; then
+      echo "[PORTAL 1/5] ${WAKE_NAME} を起動中..."
+      gcloud compute instances start "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" --quiet
+      wait_for_ssh "$WAKE_NAME" "$WAKE_ZONE"
+    fi
+
+    # 1) mc-wake の外部 IP を無停止で固定 IP へ昇格 (稼働中 IPv4 は可変も固定も同額 $0.005/h -> 追加料金 $0!)
+    echo "[PORTAL 1/5] ${WAKE_NAME} の URL を永久固定化 (稼働中 IP を追加料金 \$0 で固定 IP 昇格)..."
+    WAKE_IP=$(gcloud compute instances describe "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" \
+      --format='get(networkInterfaces[0].accessConfigs[0].natIP)' 2>/dev/null || true)
+    if [[ -n "$WAKE_IP" ]] && ! gcloud compute addresses describe "$WAKE_IP_NAME" --project="$PROJECT_ID" --region="$WAKE_REGION" >/dev/null 2>&1; then
+      gcloud compute addresses create "$WAKE_IP_NAME" \
+        --project="$PROJECT_ID" --region="$WAKE_REGION" \
+        --addresses="$WAKE_IP" --network-tier=PREMIUM --quiet >/dev/null 2>&1 || true
+    fi
+    echo "  ✅ 永続 IP: ${WAKE_IP}"
+
+    # 2) 最小権限ファイアウォール設定 (外部: mc-wake 80/443 のみ / 内部 VPC: mc-wake -> mc-hyper 8765 のみ)
+    echo "[PORTAL 2/5] 最小権限ファイアウォール (HTTPS 公開 + 東京パネル VPC 内部限定) を設定中..."
+    if ! gcloud compute firewall-rules describe "$PORTAL_FW" --project="$PROJECT_ID" >/dev/null 2>&1; then
+      gcloud compute firewall-rules create "$PORTAL_FW" \
+        --project="$PROJECT_ID" --direction=INGRESS --priority=1000 --network=default \
+        --action=ALLOW --rules=tcp:80,tcp:443 --source-ranges=0.0.0.0/0 --target-tags=mc-wake-gw --quiet
+    fi
+    if ! gcloud compute firewall-rules describe "$INTERNAL_FW" --project="$PROJECT_ID" >/dev/null 2>&1; then
+      gcloud compute firewall-rules create "$INTERNAL_FW" \
+        --project="$PROJECT_ID" --direction=INGRESS --priority=1000 --network=default \
+        --action=ALLOW --rules=tcp:8765 --source-tags=mc-wake-gw --target-tags=minecraft-server --quiet
+    fi
+
+    # 3) 東京メイン VM の v4.7 対応＆256-bit トークン同期
+    echo "[PORTAL 3/5] 東京メイン VM (${INSTANCE_NAME}) との 256-bit 認証トークン＆プライベート VPC 接続を同期中..."
+    MAIN_ST=$(gcloud compute instances describe "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" --format='get(status)' 2>/dev/null || echo "NOT_FOUND")
+    MAIN_MT=$(gcloud compute instances describe "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" --format='value(machineType.basename())' 2>/dev/null || echo "")
+    SYNC_TOKEN="$PRESET_TOKEN"
+
+    if [[ "$MAIN_ST" != "RUNNING" ]] && [[ "$MAIN_ST" != "NOT_FOUND" ]] && [[ "$NO_TOKYO_START" != "true" ]] && [[ "$MAIN_MT" != *-8 ]]; then
+      echo "  [INFO] 東京 VM (${MAIN_MT}) を一時起動して最新 v4.7 パネル＆トークンを同期します..."
+      ensure_vm_running
+      MAIN_ST="RUNNING"
+    fi
+
+    if [[ "$MAIN_ST" == "RUNNING" ]]; then
+      ensure_vm_v4
+      sync_billing_meta
+      if [[ "$ROTATE_TOKEN" == "true" ]]; then
+        SYNC_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
+        printf '%s\n' "$SYNC_TOKEN" | gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
+          --command="sudo bash -c 'umask 077 && cat >/etc/mc-panel.token && chmod 600 /etc/mc-panel.token && systemctl restart mc-panel.service'" --quiet
+      else
+        gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
+          --command="sudo systemctl enable --now mc-panel.service" --quiet >/dev/null 2>&1 || true
+        SYNC_TOKEN=$(gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
+          --command="sudo cat /etc/mc-panel.token" --quiet | tr -d '\r\n')
+      fi
+    fi
+
+    if [[ -z "$SYNC_TOKEN" ]]; then
+      if [[ "$ROTATE_TOKEN" != "true" ]]; then
+        SYNC_TOKEN=$(gcloud compute ssh "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" \
+          --command="sudo cat /opt/mc-wake/portal.token 2>/dev/null || true" --quiet | tr -d '\r\n')
+      fi
+      [[ -z "$SYNC_TOKEN" ]] && SYNC_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
+    fi
+
+    # 4) mc-wake へ 24h ポータル + Caddy 2 を配備 (既存 Xbox 認証キャッシュは完全保持!)
+    echo "[PORTAL 4/5] ${WAKE_NAME} へ 24時間ポータル＆自動 HTTPS (Caddy 2) を配備中..."
+    gcloud compute instances add-metadata "$WAKE_NAME" \
+      --project="$PROJECT_ID" --zone="$WAKE_ZONE" \
+      --metadata="target-project=${PROJECT_ID},target-zone=${ZONE},target-instance=${INSTANCE_NAME}" \
+      --metadata-from-file="startup-script=${SCRIPT_DIR}/scripts/wake-gateway-startup.sh" \
+      --quiet >/dev/null 2>&1 || true
+    gcloud compute scp \
+      "${SCRIPT_DIR}/scripts/wake-gateway-startup.sh" \
+      "${SCRIPT_DIR}/vm-files/mc_wake_portal.py" \
+      "${SCRIPT_DIR}/vm-files/mc-wake-portal-ui.html" \
+      "${SCRIPT_DIR}/vm-files/mc_wake_proxy.py" \
+      "${WAKE_NAME}:/tmp/" \
+      --project="$PROJECT_ID" --zone="$WAKE_ZONE" --quiet
+
+    printf '%s\n' "$SYNC_TOKEN" | gcloud compute ssh "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" \
+      --command="sudo mkdir -p /opt/mc-wake && sudo bash -c 'umask 077 && cat >/opt/mc-wake/portal.token && chmod 600 /opt/mc-wake/portal.token'" --quiet
+    gcloud compute ssh "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" --command="
+      sudo mv /tmp/mc_wake_portal.py /opt/mc-wake/mc-wake-portal.py
+      sudo mv /tmp/mc-wake-portal-ui.html /opt/mc-wake/mc-wake-portal-ui.html
+      sudo mv /tmp/mc_wake_proxy.py /opt/mc-wake/mc-wake-proxy.py
+      sudo chmod +x /opt/mc-wake/mc-wake-portal.py /opt/mc-wake/mc-wake-proxy.py
+      sudo bash /tmp/wake-gateway-startup.sh
+      sudo rm -f /tmp/wake-gateway-startup.sh
+      sudo systemctl restart mc-wake-portal.service
+    " --quiet
+
+    # 5) 自動 HTTPS 証明書発行 (sslip.io -> nip.io -> 自己署名TLS)
+    echo "[PORTAL 5/5] 自動 HTTPS 証明書を発行＆疎通検証中 (最大 30 秒)..."
+    TLS_RES=$(gcloud compute ssh "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" \
+      --command="sudo /opt/mc-wake/configure-caddy.sh $(printf '%q' "$CUSTOM_DOMAIN")" --quiet | tail -n 1 | tr -d '\r\n')
+    TLS_KIND="${TLS_RES%%|*}"
+    TLS_HOST="${TLS_RES#*|}"
+    [[ -z "$TLS_HOST" || "$TLS_HOST" == "$TLS_RES" ]] && TLS_HOST="${WAKE_IP//./-}.sslip.io"
+
+    echo ""
+    echo "=================================================================="
+    echo " 🎉 24時間常駐・ブックマーク可能 Web 管理サイトが完成しました！"
+    echo "=================================================================="
+    echo "  📌 永続ブックマーク URL (スマホ・PC共通 / サーバー停止中も24時間OK):"
+    echo "     https://${TLS_HOST}/"
+    echo ""
+    echo "  🔑 初回ワンタップログイン URL (最初に1回開けば30日間自動ログイン):"
+    echo "     https://${TLS_HOST}/?token=${SYNC_TOKEN}"
+    echo ""
+    echo "  🔐 アクセストークン : ${SYNC_TOKEN}"
+    if [[ "$TLS_KIND" == "HTTPS_TRUSTED" ]]; then
+      echo "  🔒 SSL 証明書       : ✅ 公式ブラウザ信頼 HTTPS 証明書 (警告なし)"
+    else
+      echo "  🔒 SSL 証明書       : ⚠️ 自己署名 HTTPS (初回のみブラウザで「詳細→アクセス」を選択)"
+    fi
+    echo "  💡 URL を忘れたらいつでも: bash mc-gce.sh portal"
+    echo "=================================================================="
+    ;;
+
   setup-ultimate)
     require_project
     echo "=================================================================="
-    echo " 🏆 最強90日運用モード 一発セットアップ (setup-ultimate)"
-    echo "   1) v4.6 ULTRA 6層限界高速化 & 高精度課金監視 + 動的RAMクランプ"
+    echo " 🏆 最強90日運用モード 一発セットアップ (setup-ultimate v4.7)"
+    echo "   1) v4.7 ULTRA 6層限界高速化 & 高精度課金監視 + 動的RAMクランプ"
     echo "   2) 15分無人・無操作 自動停止 (IDLE_STOP_MIN=15) を確実有効化"
     echo "   3) Hyperdisk 無料ベースライン化 (3000 IOPS / 140 MB/s -> 90日で約 \$168 節約)"
     echo "   4) 東京メイン機を 4 vCPU (同じ Zen 5 4.1GHz) へ安全調整"
-    echo "   5) 24時間常駐 Wake-on-Join GW (e2-micro @ us-west1-b) を構築＆Xbox認証"
+    echo "   5) 24時間常駐 Wake-on-Join GW (e2-micro @ us-west1-b) を構築"
+    echo "   6) 24時間常駐 ブックマーク可能 HTTPS 管理サイトを自動構築！"
     echo "      ※ 合計 6 / 8 vCPU で \$300 無料トライアル完全対応・毎日約12時間×90日余裕！"
     echo "=================================================================="
 
-    echo "[STEP 1/4] 東京メイン VM (${INSTANCE_NAME}) を最新 v4.6 ULTRA へアップグレード＆15分無人自動停止を確定中..."
+    echo "[STEP 1/5] 東京メイン VM (${INSTANCE_NAME}) を最新 v4.7 ULTRA へアップグレード＆15分無人自動停止を確定中..."
     ensure_vm_running
     upgrade_vm_to_v4
     gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" --command="
@@ -370,9 +612,11 @@ PYEOF
       fi
       sudo systemctl enable --now mc-watchdog.timer mc-healer.timer mc-panel.service
     " --quiet
+    ULT_TOKEN=$(gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
+      --command="sudo cat /etc/mc-panel.token" --quiet | tr -d '\r\n')
     echo "[OK] 15分無人・無操作自動停止 (IDLE_STOP_MIN=15) を確実有効化しました！"
 
-    echo "[STEP 2/4] Hyperdisk を無停止で無料ベースライン (3000 IOPS / 140 MB/s) へ最適化中..."
+    echo "[STEP 2/5] Hyperdisk を無停止で無料ベースライン (3000 IOPS / 140 MB/s) へ最適化中..."
     DISK_TYPE_CUR=$(gcloud compute disks describe "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
       --format='value(type.basename())' 2>/dev/null || echo "")
     if [[ "$DISK_TYPE_CUR" == hyperdisk-* ]]; then
@@ -384,7 +628,7 @@ PYEOF
       echo "[INFO] 現在のディスク種別 (${DISK_TYPE_CUR:-不明}) は超過 IOPS 課金がないためスキップします。"
     fi
 
-    echo "[STEP 3/4] 課金台帳メタデータを最新構成 (4vCPU + disk-eco + 24h Wake GW) へ事前同期中..."
+    echo "[STEP 3/5] 課金台帳メタデータを最新構成 (4vCPU + disk-eco + 24h Wake GW) へ事前同期中..."
     MAIN_MT_PRE=$(gcloud compute instances describe "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
       --format='value(machineType.basename())' 2>/dev/null || echo "c4d-standard-4")
     TARGET_MT_PRE="$MAIN_MT_PRE"
@@ -392,8 +636,26 @@ PYEOF
     sync_billing_meta
     gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" --command="sudo python3 -c 'import json,os,sys; p=\"/etc/mc-billing-meta.json\"; d=json.load(open(p)) if os.path.exists(p) else {}; d[\"machine_type\"]=sys.argv[1]; d[\"disk_iops\"]=3000 if str(d.get(\"disk_type\",\"\")).startswith(\"hyperdisk\") else int(d.get(\"disk_iops\") or 0); d[\"disk_throughput\"]=140 if str(d.get(\"disk_type\",\"\")).startswith(\"hyperdisk\") else int(d.get(\"disk_throughput\") or 0); d[\"has_wake_gw\"]=True; json.dump(d,open(p,\"w\"))' $(printf '%q' "$TARGET_MT_PRE")" --quiet >/dev/null 2>&1 || true
 
-    echo "[STEP 4/4] 東京機 4 vCPU 調整 & 24時間 Wake-on-Join ゲートウェイ構築へ進みます..."
-    exec bash "${SCRIPT_DIR}/mc-gce.sh" --vm "$INSTANCE_NAME" setup-wake --resize-4vcpu
+    echo "[STEP 4/5] 東京機 4 vCPU 調整 & 24時間 Wake-on-Join ゲートウェイを構築中..."
+    bash "${SCRIPT_DIR}/mc-gce.sh" --vm "$INSTANCE_NAME" setup-wake --resize-4vcpu --no-tail
+
+    echo "[STEP 5/5] 24時間常駐 ブックマーク可能 HTTPS 管理サイトを構築中..."
+    bash "${SCRIPT_DIR}/mc-gce.sh" --vm "$INSTANCE_NAME" setup-portal --no-tokyo-start --token "$ULT_TOKEN"
+
+    # Xbox 認証が未完了の場合のみ認証ログを表示（認証済みならそのまま即完了！）
+    if ! gcloud compute ssh "mc-wake" --project="$PROJECT_ID" --zone="us-west1-b" \
+      --command="sudo grep -q 'Creation of Xbox LIVE session was successful!' /var/log/mc-wake-xbox.log 2>/dev/null" --quiet >/dev/null 2>&1; then
+      echo ""
+      echo "=================================================================="
+      echo " 🔐 初回 Xbox Live 認証ログを表示します（上の 24h 管理サイト内からも確認可能！）"
+      echo "    https://www.microsoft.com/link とコードが出たら専用サブ垢でログイン！"
+      echo "    認証成功を確認したら Ctrl+C で戻れます。"
+      echo "=================================================================="
+      gcloud compute ssh "mc-wake" --project="$PROJECT_ID" --zone="us-west1-b" \
+        -- -t "sudo tail -n 30 -f /var/log/mc-wake-xbox.log"
+    else
+      echo "✅ Switch 24h Xbox Live 認証もすでに完了しています！上のブックマーク URL から今すぐ管理できます！"
+    fi
     ;;
 
   disk-eco)
@@ -523,12 +785,16 @@ PYEOF
     require_project
     WAKE_NAME="mc-wake"
     WAKE_ZONE="us-west1-b"
+    WAKE_REGION="us-west1"
+    WAKE_IP_NAME="mc-wake-ip"
     WAKE_FW="allow-minecraft-wake-java"
     WAKE_MODE="install"
     RESIZE_4="false"
+    NO_TAIL="false"
     for arg in "$@"; do
       case "$arg" in
         --resize-4vcpu) RESIZE_4="true" ;;
+        --no-tail) NO_TAIL="true" ;;
         --status) WAKE_MODE="status" ;;
         --reauth) WAKE_MODE="reauth" ;;
         --destroy) WAKE_MODE="destroy" ;;
@@ -541,9 +807,15 @@ PYEOF
     done
 
     if [[ "$WAKE_MODE" == "destroy" ]]; then
-      echo "[WAKE] 24時間 Wake-on-Join ゲートウェイ (${WAKE_NAME}) を削除します..."
+      echo "[WAKE] 24時間 Wake-on-Join ゲートウェイ (${WAKE_NAME}) と関連ファイアウォール・固定IP を削除します..."
       gcloud compute instances delete "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" --quiet || true
-      gcloud compute firewall-rules delete "$WAKE_FW" --project="$PROJECT_ID" --quiet || true
+      gcloud compute firewall-rules delete "$WAKE_FW" --project="$PROJECT_ID" --quiet 2>/dev/null || true
+      gcloud compute firewall-rules delete "allow-minecraft-wake-portal" --project="$PROJECT_ID" --quiet 2>/dev/null || true
+      gcloud compute firewall-rules delete "allow-minecraft-panel-internal" --project="$PROJECT_ID" --quiet 2>/dev/null || true
+      if gcloud compute addresses describe "$WAKE_IP_NAME" --project="$PROJECT_ID" --region="$WAKE_REGION" >/dev/null 2>&1; then
+        echo "[CLEANUP] Wake 固定 IP (${WAKE_IP_NAME} @ ${WAKE_REGION}) を解放中..."
+        gcloud compute addresses delete "$WAKE_IP_NAME" --project="$PROJECT_ID" --region="$WAKE_REGION" --quiet || true
+      fi
       # 東京メイン側で退避していた MCXboxBroadcast 拡張があれば復元
       MAIN_ST=$(gcloud compute instances describe "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" --format='get(status)' 2>/dev/null || echo "")
       if [[ "$MAIN_ST" == "RUNNING" ]]; then
@@ -555,7 +827,7 @@ PYEOF
           fi
         " --quiet 2>/dev/null || true
       fi
-      echo "[OK] Wake ゲートウェイを削除しました。"
+      echo "[OK] Wake ゲートウェイおよび 24h ポータルリソースを完全削除しました。"
       exit 0
     fi
 
@@ -665,13 +937,17 @@ PYEOF
       sudo systemctl restart mc-wake-xbox.service
     " --quiet
 
-    echo "=================================================================="
-    echo " 🔐 Wake ゲートウェイの Xbox Live 認証ログを表示します"
-    echo "    https://www.microsoft.com/link とコードが出たら専用サブ垢でログイン！"
-    echo "    認証成功 (Creation of Xbox LIVE session was successful!) を確認したら Ctrl+C で戻れます。"
-    echo "=================================================================="
-    gcloud compute ssh "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" \
-      -- -t "sudo tail -n 40 -f /var/log/mc-wake-xbox.log"
+    if [[ "$NO_TAIL" == "true" ]]; then
+      echo "[OK] Wake ゲートウェイの配備・起動を完了しました。"
+    else
+      echo "=================================================================="
+      echo " 🔐 Wake ゲートウェイの Xbox Live 認証ログを表示します"
+      echo "    https://www.microsoft.com/link とコードが出たら専用サブ垢でログイン！"
+      echo "    認証成功 (Creation of Xbox LIVE session was successful!) を確認したら Ctrl+C で戻れます。"
+      echo "=================================================================="
+      gcloud compute ssh "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" \
+        -- -t "sudo tail -n 40 -f /var/log/mc-wake-xbox.log"
+    fi
     ;;
 
   static-ip)
@@ -930,7 +1206,11 @@ PYEOF
       gcloud compute addresses delete "$ADDR_NAME" --project="$PROJECT_ID" --region="$REGION" --quiet || true
     fi
     rm -f "$CONFIG_FILE" "${SCRIPT_DIR}/.mc-gce.${INSTANCE_NAME}.env"
-    echo "[OK] VM・ファイアウォール・固定 IP を完全に削除しました（以降の課金は 0 円です）。"
+    echo "[OK] 東京メイン VM・ファイアウォール・固定 IP を完全に削除しました。"
+    if gcloud compute instances describe "mc-wake" --project="$PROJECT_ID" --zone="us-west1-b" >/dev/null 2>&1; then
+      echo "ℹ️  24時間常駐ゲートウェイ (mc-wake) も削除したい場合は次を実行してください:"
+      echo "    bash mc-gce.sh setup-wake --destroy"
+    fi
     ;;
 
   -h|--help|"")

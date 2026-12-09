@@ -68,11 +68,16 @@ th{color:var(--muted);font-weight:600;font-size:12px}
     <span id="top-health" class="badge ok">● 診断中...</span>
   </div>
   <div class="row">
+    <a id="btn-back-portal" href="/" class="btn sm primary" style="display:none;text-decoration:none">🏠 24h ポータル</a>
     <span id="top-ip" class="badge mono">IP: ---</span>
     <span id="top-idle" class="badge warn">無人停止まで: --分</span>
     <button class="btn err sm" onclick="poweroffNow()">⏻ VM即時安全停止</button>
   </div>
 </header>
+<div id="portal-sleep-banner" style="display:none;background:rgba(245,158,11,.14);border-bottom:1px solid rgba(245,158,11,.45);padding:12px 20px;text-align:center">
+  <b>💤 東京メインサーバーが停止（スリープ）または再起動中です</b> —
+  <a href="/" class="btn sm ok" style="text-decoration:none;margin-left:8px">🏠 24h ポータルに戻る（再起動・料金監視）</a>
+</div>
 
 <nav class="nav" id="tabs">
   <button class="active" data-tab="overview">📊 ダッシュボード</button>
@@ -696,8 +701,16 @@ async function refreshOverview(){
     } else {
       cbox.style.display = 'none';
     }
+    window._ovFailCount = 0;
+    const sb = document.getElementById('portal-sleep-banner');
+    if(sb) sb.style.display = 'none';
   }catch(e){
     console.error(e);
+    window._ovFailCount = (window._ovFailCount || 0) + 1;
+    if(location.pathname.startsWith('/panel') && window._ovFailCount >= 2){
+      const sb = document.getElementById('portal-sleep-banner');
+      if(sb) sb.style.display = 'block';
+    }
   }
 }
 
@@ -900,6 +913,9 @@ async function updateTimer(payload){
 async function poweroffNow(){
   if(!confirm('全ワールドを保存して GCE VM の電源を停止しますか？（CPU/RAM 課金ストップ）')) return;
   await updateTimer({poweroff_now:true});
+  if(location.pathname.startsWith('/panel')){
+    setTimeout(()=>{ location.href = '/'; }, 2200);
+  }
 }
 async function runUltraTurbo(){
   toast('⚡ 6層 ULTRA カーネル最適化＋DDR5 RAM 先読みを実行中...');
@@ -910,6 +926,10 @@ async function runUltraTurbo(){
   }catch(e){ toast(e.message, true); }
 }
 
+if(location.pathname.startsWith('/panel')){
+  const bp = document.getElementById('btn-back-portal');
+  if(bp) bp.style.display = 'inline-flex';
+}
 refreshOverview();
 setInterval(refreshOverview, 3000);
 setInterval(()=>{ if(document.getElementById('tab-console').classList.contains('active')) refreshLogs(); }, 2500);

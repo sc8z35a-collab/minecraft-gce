@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """
-minecraft-gce v4 サーバー総合管理 Web サイト バックエンド API (127.0.0.1:8765 専用)
-- 外部公開ゼロ: SSH トンネル / Cloud Shell Web Preview (HTTPS IAM 認証) + 256-bit トークン認証
-- リアルタイム監視 / 並列マルチサーバー管理 / コンソール / 自己修復センター / 設定エディタ /
+minecraft-gce v4.7 サーバー総合管理 Web サイト バックエンド API (ローカル / VPC プライベート専用 :8765)
+- 外部インターネット公開ゼロ: ループバック (127.0.0.1) & GCP プライベート VPC (RFC1918) のみ許可 + 256-bit トークン認証
+- SSH トンネル (bash mc-gce.sh web) と 24時間常駐 mc-wake HTTPS ポータル双方に完全対応
+- リアルタイム監視 / 高精度課金 / 並列マルチサーバー管理 / コンソール / 自己修復センター / 設定エディタ /
   Switch 配信管理 / バックアップ作成・DL・復元 / プラグイン有効化・隔離解除 / 自動停止タイマー制御
 """
 import glob
 import hmac
 import http.cookies
 import http.server
+import ipaddress
 import json
 import os
 import re
@@ -214,6 +216,17 @@ def list_crash_reports(slot: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def is_allowed_client_ip(ip_str: str) -> bool:
+    """ループバック (127.0.0.1 / ::1) または GCP 内部 VPC プライベート IP (RFC1918) のみ許可"""
+    try:
+        addr = ipaddress.ip_address(ip_str)
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+            addr = addr.ipv4_mapped
+        return bool(addr.is_loopback or addr.is_private)
+    except ValueError:
+        return False
+
+
 class ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -224,6 +237,13 @@ class PanelHandler(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         pass
+
+    def _check_client_ip(self) -> bool:
+        cip = self.client_address[0] if self.client_address else ""
+        if is_allowed_client_ip(cip):
+            return True
+        self._send_json({"error": "Forbidden: private VPC or localhost only"}, status=403)
+        return False
 
     def _extract_token(self, query_params: dict[str, list[str]]) -> tuple[str, bool]:
         """(token, from_query)"""
@@ -281,6 +301,8 @@ class PanelHandler(http.server.BaseHTTPRequestHandler):
         return json.loads(raw.decode("utf-8"))
 
     def do_GET(self):
+        if not self._check_client_ip():
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
@@ -300,7 +322,7 @@ class PanelHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if path == "/api/healthz":
-            self._send_json({"ok": True, "version": "4.0"})
+            self._send_json({"ok": True, "version": "4.7"})
             return
 
         if not authed:
@@ -437,6 +459,8 @@ class PanelHandler(http.server.BaseHTTPRequestHandler):
             self._send_json({"error": str(e)}, status=500)
 
     def do_POST(self):
+        if not self._check_client_ip():
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)

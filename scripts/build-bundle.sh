@@ -12,7 +12,7 @@ bash "${ROOT_DIR}/scripts/build-vm-startup.sh"
 PAYLOAD_B64=$(tar -czf - -C "$ROOT_DIR" \
   deploy.sh mc-gce.sh README.md \
   scripts/vm-startup.sh scripts/vm-shutdown.sh scripts/wake-gateway-startup.sh \
-  vm-files/mc_wake_proxy.py vm-files/mc_turbo.py | base64 -w 76)
+  vm-files/mc_wake_proxy.py vm-files/mc_wake_portal.py vm-files/mc-wake-portal-ui.html vm-files/mc_turbo.py | base64 -w 76)
 
 cat >"$OUT" <<EOF
 #!/usr/bin/env bash
