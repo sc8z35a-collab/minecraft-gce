@@ -9,7 +9,9 @@
 set -euo pipefail
 
 LOG_FILE="/var/log/mc-wake-startup.log"
-exec > >(tee -a "$LOG_FILE") 2>&1
+if [[ "${MC_WAKE_MANUAL:-0}" != "1" ]]; then
+  exec > >(tee -a "$LOG_FILE") 2>&1
+fi
 
 get_meta() {
   local key="$1" default="$2" val
@@ -183,14 +185,23 @@ ${dom} {
   }
 }
 EOF
-  systemctl enable --now caddy.service >/dev/null 2>&1 || true
-  systemctl reload caddy.service 2>/dev/null || systemctl restart caddy.service
+  systemctl enable caddy.service >/dev/null 2>&1 || true
+  systemctl restart caddy.service >&2
 }
+
+# まずローカルの mc-wake-portal.service (127.0.0.1:8780) の起動を確認
+for _ in $(seq 1 10); do
+  if curl -fsS --max-time 2 "http://127.0.0.1:8780/portal/api/healthz" 2>/dev/null | grep -qE '"ok":[[:space:]]*true'; then
+    break
+  fi
+  sleep 1
+done
 
 test_https_domain() {
   local dom="$1"
-  for _ in $(seq 1 12); do
-    if curl -fsS --max-time 4 "https://${dom}/portal/api/healthz" 2>/dev/null | grep -qE '"ok":[[:space:]]*true'; then
+  echo "  ... https://${dom} の SSL 証明書取得＆疎通を確認中..." >&2
+  for i in $(seq 1 8); do
+    if curl -fsS --max-time 3 --resolve "${dom}:443:127.0.0.1" "https://${dom}/portal/api/healthz" 2>/dev/null | grep -qE '"ok":[[:space:]]*true'; then
       return 0
     fi
     sleep 2
@@ -213,9 +224,11 @@ for dom in "${CANDIDATES[@]}"; do
     echo "HTTPS_TRUSTED|${dom}"
     exit 0
   fi
+  echo "  ... ${dom} の公開証明書発行がタイムアウトしたため次候補へ切替..." >&2
 done
 
 # フォールバック: パブリック ACME 制限時は自己署名 TLS (HTTPS 暗号化は維持)
+echo "  ... 自己署名 HTTPS (https://${EXT_IP}) へフォールバック構成中..." >&2
 write_caddy_domain "https://${EXT_IP}" "tls internal"
 printf '%s\n' "$EXT_IP" >"${WAKE_DIR}/portal.domain"
 echo "HTTPS_INTERNAL|${EXT_IP}"

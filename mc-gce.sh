@@ -196,7 +196,7 @@ upgrade_vm_to_v4() {
   gcloud compute scp "${SCRIPT_DIR}/scripts/vm-startup.sh" "${INSTANCE_NAME}:/tmp/mc-startup-v4.sh" \
     --project="$PROJECT_ID" --zone="$ZONE" --quiet
   gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
-    --command="sudo bash /tmp/mc-startup-v4.sh && rm -f /tmp/mc-startup-v4.sh" --quiet
+    --command="sudo MC_MANUAL_UPGRADE=1 bash /tmp/mc-startup-v4.sh </dev/null && rm -f /tmp/mc-startup-v4.sh" --quiet
   sync_billing_meta
   echo "[OK] VM の v4.7 ULTRA アップグレードが完了しました！（ワールドデータは完全保持されています）"
 }
@@ -517,7 +517,7 @@ PYEOF
         gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
           --command="sudo systemctl enable --now mc-panel.service" --quiet >/dev/null 2>&1 || true
         SYNC_TOKEN=$(gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
-          --command="sudo cat /etc/mc-panel.token" --quiet | tr -d '\r\n')
+          --command="for _ in \$(seq 1 10); do sudo test -s /etc/mc-panel.token && break; sleep 1; done; sudo cat /etc/mc-panel.token 2>/dev/null || true" --quiet | tr -d '\r\n')
       fi
     fi
 
@@ -551,15 +551,19 @@ PYEOF
       sudo mv /tmp/mc-wake-portal-ui.html /opt/mc-wake/mc-wake-portal-ui.html
       sudo mv /tmp/mc_wake_proxy.py /opt/mc-wake/mc-wake-proxy.py
       sudo chmod +x /opt/mc-wake/mc-wake-portal.py /opt/mc-wake/mc-wake-proxy.py
-      sudo bash /tmp/wake-gateway-startup.sh
+      sudo MC_WAKE_MANUAL=1 bash /tmp/wake-gateway-startup.sh </dev/null
       sudo rm -f /tmp/wake-gateway-startup.sh
       sudo systemctl restart mc-wake-portal.service
+      if ! sudo systemctl is-active --quiet mc-wake-portal.service; then
+        sudo journalctl -u mc-wake-portal.service -n 20 --no-pager >&2 || true
+      fi
     " --quiet
 
     # 5) 自動 HTTPS 証明書発行 (sslip.io -> nip.io -> 自己署名TLS)
     echo "[PORTAL 5/5] 自動 HTTPS 証明書を発行＆疎通検証中 (最大 30 秒)..."
     TLS_RES=$(gcloud compute ssh "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" \
-      --command="sudo /opt/mc-wake/configure-caddy.sh $(printf '%q' "$CUSTOM_DOMAIN")" --quiet | tail -n 1 | tr -d '\r\n')
+      --command="sudo /opt/mc-wake/configure-caddy.sh $(printf '%q' "$CUSTOM_DOMAIN") </dev/null" --quiet \
+      | grep -E '^HTTPS_(TRUSTED|INTERNAL)\|' | tail -n 1 | tr -d '\r\n' || true)
     TLS_KIND="${TLS_RES%%|*}"
     TLS_HOST="${TLS_RES#*|}"
     [[ -z "$TLS_HOST" || "$TLS_HOST" == "$TLS_RES" ]] && TLS_HOST="${WAKE_IP//./-}.sslip.io"
@@ -613,7 +617,7 @@ PYEOF
       sudo systemctl enable --now mc-watchdog.timer mc-healer.timer mc-panel.service
     " --quiet
     ULT_TOKEN=$(gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
-      --command="sudo cat /etc/mc-panel.token" --quiet | tr -d '\r\n')
+      --command="for _ in \$(seq 1 10); do sudo test -s /etc/mc-panel.token && break; sleep 1; done; sudo cat /etc/mc-panel.token 2>/dev/null || true" --quiet | tr -d '\r\n')
     echo "[OK] 15分無人・無操作自動停止 (IDLE_STOP_MIN=15) を確実有効化しました！"
 
     echo "[STEP 2/5] Hyperdisk を無停止で無料ベースライン (3000 IOPS / 140 MB/s) へ最適化中..."

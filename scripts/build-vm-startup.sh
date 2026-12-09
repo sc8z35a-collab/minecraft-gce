@@ -35,7 +35,9 @@ cat >"$OUT" <<'HEADER_EOF'
 set -Eeuo pipefail
 
 LOG_FILE="/var/log/mc-startup.log"
-exec > >(tee -a "$LOG_FILE") 2>&1
+if [[ "${MC_MANUAL_UPGRADE:-0}" != "1" ]]; then
+  exec > >(tee -a "$LOG_FILE") 2>&1
+fi
 
 trap 'echo "[ERROR] vm-startup.sh line ${LINENO} failed (exit=$?): ${BASH_COMMAND}" >&2' ERR
 
