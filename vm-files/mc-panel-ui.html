@@ -76,6 +76,7 @@ th{color:var(--muted);font-weight:600;font-size:12px}
 
 <nav class="nav" id="tabs">
   <button class="active" data-tab="overview">📊 ダッシュボード</button>
+  <button data-tab="billing">💰 料金・クレジット精密監視</button>
   <button data-tab="multi">🖥️ 並列サーバー (最大4台)</button>
   <button data-tab="console">💻 コンソール＆操作</button>
   <button data-tab="healer">🛡️ 自己修復センター</button>
@@ -107,10 +108,11 @@ th{color:var(--muted);font-weight:600;font-size:12px}
         <div id="ov-disk-free" class="sub">空き: -- GB</div>
       </div>
       <div class="card">
-        <h3>オンライン人数 (全スロット)</h3>
+        <h3>オンライン / 高精度使用金額 <button class="btn sm" style="padding:2px 8px;font-size:11px" onclick="switchTab('billing')">内訳</button></h3>
         <div id="ov-players" class="kpi">0 / 20</div>
         <div id="ov-latency" class="sub">応答: -- ms | 稼働時間: --</div>
-        <div id="ov-cost" class="sub" style="margin-top:6px;color:#4ade80">今回の消費目安: $0.00 (約0円)</div>
+        <div id="ov-cost" class="mono" style="margin-top:6px;font-size:13px;font-weight:700;color:#4ade80">累計: $0.0000 (約0.0円)</div>
+        <div id="ov-cost-sub" class="sub">今回: $0.0000 | 残高: $300.00</div>
       </div>
     </div>
 
@@ -338,6 +340,91 @@ th{color:var(--muted);font-weight:600;font-size:12px}
       </div>
     </div>
   </section>
+  <!-- TAB 8: PRECISION BILLING & $300 CREDIT TRACKER -->
+  <section id="tab-billing" class="tab">
+    <div id="bill-eco-alert" class="card" style="display:none;margin-bottom:14px;border-color:var(--amber);background:#1f190c">
+      <div class="row" style="justify-content:space-between">
+        <div>
+          <b style="color:var(--amber)">💡 Hyperdisk 超過 IOPS/帯域の節約ヒント</b>
+          <div id="bill-eco-text" class="sub" style="margin-top:4px;color:#fde68a"></div>
+        </div>
+        <code class="mono" style="background:#0b1122;padding:6px 10px;border-radius:8px;border:1px solid var(--border)">bash mc-gce.sh disk-eco</code>
+      </div>
+    </div>
+
+    <div class="grid g4">
+      <div class="card">
+        <h3>現在までの累計使用金額 <span id="bill-cal-badge" class="badge ok">秒単位実測</span></h3>
+        <div id="bill-total-usd" class="kpi" style="color:#4ade80">$0.0000</div>
+        <div id="bill-total-jpy" class="sub">約 0.0 円 (1$ = 152円)</div>
+      </div>
+      <div class="card">
+        <h3>$300 クレジット残高 <span id="bill-used-pct" class="sub">0.00% 消費</span></h3>
+        <div id="bill-rem-usd" class="kpi">$300.00</div>
+        <div class="bar"><i id="bill-bar-used" style="width:0%"></i></div>
+        <div id="bill-rem-jpy" class="sub">残り約 45,600 円</div>
+      </div>
+      <div class="card">
+        <h3>90日トライアル残り / プレイ余力</h3>
+        <div id="bill-days-left" class="kpi" style="color:var(--accent)">-- 日</div>
+        <div id="bill-playable-left" class="sub">残り純プレイ可能: 約 -- 時間</div>
+        <div id="bill-trial-range" class="sub">期限: ----</div>
+      </div>
+      <div class="card">
+        <h3>今回の起動セッション (リアルタイム)</h3>
+        <div id="bill-sess-usd" class="kpi" style="color:var(--amber)">$0.0000</div>
+        <div id="bill-sess-sub" class="sub">稼働 0.0分 | 下り通信 0.00 MB</div>
+        <div id="bill-rates-sub" class="sub">稼働単価: $--/h | 停止中: $--/月</div>
+      </div>
+    </div>
+
+    <div class="grid g2" style="margin-top:14px">
+      <div class="card">
+        <h2>🧾 項目別コスト精密内訳 (東京 asia-northeast1 実 SKU 単価)</h2>
+        <table>
+          <thead><tr><th>課金項目</th><th>実測値 / 構成</th><th>累計 (USD)</th><th>累計 (円)</th></tr></thead>
+          <tbody id="bill-breakdown-tbody"></tbody>
+        </table>
+        <div id="bill-hw-note" class="sub" style="margin-top:8px"></div>
+      </div>
+
+      <div class="card">
+        <h2>📅 90日間シミュレーション (15分自動停止あり / 現在の構成)</h2>
+        <table>
+          <thead><tr><th>1日あたりのプレイ時間</th><th>90日間 合計予測 (USD)</th><th>合計 (円)</th><th>$300 枠判定</th></tr></thead>
+          <tbody id="bill-forecast-tbody"></tbody>
+        </table>
+        <div class="sub" style="margin-top:8px">※ 停止中もディスク容量・超過IOPS/帯域・固定IP分は加算されます。停止中コストを最小化するには <span class="mono">bash mc-gce.sh disk-eco</span> を実行してください。</div>
+      </div>
+    </div>
+
+    <div class="grid g2" style="margin-top:14px">
+      <div class="card">
+        <h2>🎯 GCP 公式請求額との $0.00 完全同期 (校正)</h2>
+        <div class="sub" style="margin-bottom:10px">Google Cloud Console の「お支払い」画面に表示された確定金額を入力すると、以降の秒単位計測が公式額と誤差ゼロで完全一致します。</div>
+        <div class="grid g2" style="gap:10px">
+          <label class="sub">公式の累計使用額 (USD / 空欄なら変更なし)<input id="cal-actual" type="number" step="0.01" min="0" placeholder="例: 4.82" style="width:100%;margin-top:4px"></label>
+          <label class="sub">無料トライアル開始日 (90日計算用)<input id="cal-start" type="date" style="width:100%;margin-top:4px"></label>
+          <label class="sub">為替レート (1 USD = ? 円)<input id="cal-jpy" type="number" step="1" min="80" max="300" value="152" style="width:100%;margin-top:4px"></label>
+          <label class="sub">無料クレジット総額 (USD)<input id="cal-credit" type="number" step="1" min="10" max="10000" value="300" style="width:100%;margin-top:4px"></label>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <button class="btn primary" onclick="saveBillingCalibration()">💾 公式額・設定を同期保存</button>
+          <a class="btn sm" href="https://console.cloud.google.com/billing" target="_blank" rel="noopener">🔗 GCP 公式お支払い画面を開く</a>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>🕒 過去の起動セッション履歴 (直近 20 回)</h2>
+        <div style="max-height:240px;overflow-y:auto">
+          <table>
+            <thead><tr><th>開始日時</th><th>稼働時間</th><th>下り通信</th><th>消費額</th></tr></thead>
+            <tbody id="bill-sessions-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
 </main>
 
 <div id="toast" class="toast"></div>
@@ -371,6 +458,7 @@ async function api(path, opts={}){
 function switchTab(name){
   document.querySelectorAll('.nav button').forEach(b=> b.classList.toggle('active', b.dataset.tab===name));
   document.querySelectorAll('.tab').forEach(t=> t.classList.toggle('active', t.id==='tab-'+name));
+  if(name==='billing') refreshBilling();
   if(name==='console') refreshLogs();
   if(name==='healer') refreshHealer();
   if(name==='config') loadConfig();
@@ -396,6 +484,97 @@ function syncSlotSelectors(slots){
     const html = slots.map(s=> `<option value="${esc(s.id)}">${esc(s.id)} (:${s.java_port})</option>`).join('');
     if(sel.innerHTML !== html){ sel.innerHTML = html; sel.value = slots.some(s=>s.id===cur) ? cur : 'main'; }
   });
+}
+
+function renderBilling(b){
+  if(!b) return;
+  const jpy = b.usd_jpy_rate || 152;
+  const hw = b.hardware || {};
+  const r = b.rates || {};
+  const bd = b.breakdown || {};
+  const tr = b.trial || {};
+
+  document.getElementById('bill-total-usd').textContent = `$${b.total_usd.toFixed(4)}`;
+  document.getElementById('bill-total-jpy').textContent = `約 ${b.total_jpy.toFixed(1)} 円 (1$ = ${jpy}円)`;
+  document.getElementById('bill-cal-badge').textContent = b.calibration_note ? '公式額同期済' : (hw.meta_synced ? '実SKU同期済' : '秒単位実測');
+  document.getElementById('bill-rem-usd').textContent = `$${b.remaining_usd.toFixed(2)}`;
+  document.getElementById('bill-used-pct').textContent = `${b.used_pct.toFixed(2)}% 消費`;
+  document.getElementById('bill-bar-used').style.width = `${Math.min(100, b.used_pct)}%`;
+  document.getElementById('bill-rem-jpy').textContent = `残り約 ${Math.round(b.remaining_jpy).toLocaleString()} 円 / $${b.credit_total_usd}`;
+  document.getElementById('bill-days-left').textContent = `残り ${tr.days_left} 日`;
+  document.getElementById('bill-playable-left').textContent = `残り純プレイ可能: 約 ${tr.playable_hours_left} 時間 (毎日 ${tr.playable_hours_per_day_left}h)`;
+  document.getElementById('bill-trial-range').textContent = `開始 ${tr.start_iso} → 満了 ${tr.end_iso}`;
+  document.getElementById('bill-sess-usd').textContent = `$${b.session_usd.toFixed(4)}`;
+  document.getElementById('bill-sess-sub').textContent = `約 ${b.session_jpy.toFixed(1)}円 | 稼働 ${(b.session_running_sec/60).toFixed(1)}分 | 下り ${b.session_egress_mb} MB`;
+  document.getElementById('bill-rates-sub').textContent = `稼働: $${r.running_total_hr_usd}/h (約${r.running_total_hr_jpy}円) | 停止中: $${r.stopped_total_mo_usd}/月`;
+
+  const ecoBox = document.getElementById('bill-eco-alert');
+  if((r.extra_disk_90d_savings_usd || 0) >= 5){
+    ecoBox.style.display = 'block';
+    document.getElementById('bill-eco-text').textContent = `現在 Hyperdisk が ${hw.disk_iops} IOPS / ${hw.disk_throughput} MB/s に設定されており、停止中も超過課金が発生します。無料ベースライン (3000 IOPS / 140 MB/s) に戻すと 90日間で $${r.extra_disk_90d_savings_usd} (約 ${r.extra_disk_90d_savings_jpy.toLocaleString()} 円) 節約できます！`;
+  } else {
+    ecoBox.style.display = 'none';
+  }
+
+  const rows = [
+    ['VM 計算 (CPU/RAM)', `${hw.machine_type} (${hw.is_spot?'Spot':'標準'} / 稼働 ${bd.total_running_hours}h)`, bd.compute_usd],
+    ['ディスク容量', `${hw.disk_type} ${hw.disk_size_gb}GB (稼働+停止 ${((bd.total_running_hours||0)+(bd.total_stopped_hours||0)).toFixed(1)}h)`, bd.disk_capacity_usd],
+    ['Hyperdisk 超過 IOPS', `${hw.disk_iops} IOPS (無料枠 3000 超過分)`, bd.disk_iops_usd],
+    ['Hyperdisk 超過帯域', `${hw.disk_throughput} MB/s (無料枠 140 超過分)`, bd.disk_throughput_usd],
+    ['外部 IPv4 アドレス', hw.has_static_ip ? '固定IP予約あり' : '可変IP (停止中 $0)', bd.ip_usd],
+    ['下り通信量 (Egress)', `実測 ${bd.egress_gb} GB ($0.12/GB)`, bd.egress_usd],
+    ['24h Wake GW (e2-micro)', hw.has_wake_gw ? '稼働中 (IPv4 $0.005/h)' : '未導入 ($0)', bd.wake_gw_usd],
+  ];
+  if(Math.abs(b.calibration_offset_usd || 0) > 0.00001){
+    rows.push(['公式請求額 校正差分', b.calibration_note || '手動校正', b.calibration_offset_usd]);
+  }
+  document.getElementById('bill-breakdown-tbody').innerHTML = rows.map(([k, info, usd])=> `<tr>
+    <td><b>${esc(k)}</b></td><td class="sub">${esc(info)}</td>
+    <td class="mono">$${Number(usd).toFixed(4)}</td><td class="mono">約 ${(Number(usd)*jpy).toFixed(1)} 円</td>
+  </tr>`).join('');
+  document.getElementById('bill-hw-note').textContent = `検出構成: ${hw.machine_type} @ ${hw.zone} / ${hw.disk_type} ${hw.disk_size_gb}GB (${hw.disk_iops} IOPS, ${hw.disk_throughput} MB/s)`;
+
+  document.getElementById('bill-forecast-tbody').innerHTML = (b.forecasts_90d || []).map(f=> `<tr>
+    <td><b>${f.hours_per_day === 24 ? '24時間つけっぱなし' : `毎日 ${f.hours_per_day} 時間プレイ`}</b></td>
+    <td class="mono">$${f.total_90d_usd.toFixed(2)}</td>
+    <td class="mono">約 ${f.total_90d_jpy.toLocaleString()} 円</td>
+    <td>${f.fits_in_300 ? '<span class="badge ok">✅ $300 以内で余裕</span>' : '<span class="badge err">❌ $300 を超過</span>'}</td>
+  </tr>`).join('');
+
+  const calStart = document.getElementById('cal-start');
+  if(calStart && !calStart.value && tr.start_iso) calStart.value = tr.start_iso;
+  const calJpy = document.getElementById('cal-jpy');
+  if(calJpy && !calJpy.dataset.edited) calJpy.value = jpy;
+  const calCred = document.getElementById('cal-credit');
+  if(calCred && !calCred.dataset.edited) calCred.value = b.credit_total_usd;
+
+  const sess = b.sessions || [];
+  document.getElementById('bill-sessions-tbody').innerHTML = sess.length ? sess.map(x=> `<tr>
+    <td class="mono sub">${new Date(x.start_epoch*1000).toLocaleString('ja-JP')}</td>
+    <td class="mono">${(x.running_sec/60).toFixed(1)} 分</td>
+    <td class="mono">${x.egress_mb} MB</td>
+    <td class="mono">$${Number(x.total_usd).toFixed(4)} (約${(Number(x.total_usd)*jpy).toFixed(1)}円)</td>
+  </tr>`).join('') : '<tr><td colspan="4" class="sub">現在が初回記録セッションです（停止するとここに履歴が蓄積されます）</td></tr>';
+}
+
+async function refreshBilling(){
+  try{ const b = await api('./api/billing'); renderBilling(b); }
+  catch(e){ toast(e.message, true); }
+}
+
+async function saveBillingCalibration(){
+  const payload = {
+    trial_start_iso: val('cal-start'),
+    usd_jpy_rate: val('cal-jpy') ? +val('cal-jpy') : null,
+    credit_total_usd: val('cal-credit') ? +val('cal-credit') : null,
+  };
+  if(val('cal-actual') !== '') payload.actual_spent_usd = +val('cal-actual');
+  try{
+    const r = await api('./api/billing/calibrate', {method:'POST', body:JSON.stringify(payload)});
+    document.getElementById('cal-actual').value = '';
+    renderBilling(r.billing);
+    toast(r.message);
+  }catch(e){ toast(e.message, true); }
 }
 
 async function refreshOverview(){
@@ -440,13 +619,20 @@ async function refreshOverview(){
     document.getElementById('bar-disk-wrap').className = 'bar' + (dk.used_percent >= 80 ? ' warn' : '');
     document.getElementById('ov-disk-free').textContent = `空き容量: ${dk.free_gb} GB`;
 
-    // Players & Cost
+    // Players & High-Precision Billing
     const totOnline = d.slots.reduce((a,s)=>a+s.online,0);
     const totMax = d.slots.reduce((a,s)=>a+s.max_players,0);
     const mainSlp = d.slots[0]?.slp;
     document.getElementById('ov-players').textContent = `${totOnline} / ${totMax}`;
     document.getElementById('ov-latency').textContent = `SLP応答: ${mainSlp ? mainSlp.latency_ms+'ms' : '停止/起動中'} | 稼働: ${Math.floor(act.uptime_sec/60)}分`;
-    document.getElementById('ov-cost').textContent = `今回消費目安: $${d.cost.session_usd.toFixed(3)} (約${d.cost.session_jpy}円) | 時給 $${d.cost.hourly_usd}`;
+    if(d.billing){
+      const b = d.billing;
+      document.getElementById('ov-cost').textContent = `累計: $${b.total_usd.toFixed(4)} (約${b.total_jpy.toFixed(1)}円)`;
+      document.getElementById('ov-cost-sub').textContent = `今回: $${b.session_usd.toFixed(4)} | 残高: $${b.remaining_usd.toFixed(2)} (残り${b.trial.days_left}日)`;
+      if(document.getElementById('tab-billing').classList.contains('active')) renderBilling(b);
+    } else {
+      document.getElementById('ov-cost').textContent = `今回消費目安: $${d.cost.session_usd.toFixed(3)} (約${d.cost.session_jpy}円)`;
+    }
 
     // Connection
     document.getElementById('conn-java').textContent = `${extIp}:25565`;

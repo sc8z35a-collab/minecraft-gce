@@ -163,6 +163,12 @@ def main():
         return
 
     dry_run = "--dry-run" in sys.argv
+    if not dry_run:
+        try:
+            import mc_billing as _billing
+            _billing.tick_ledger()
+        except Exception:
+            pass
     res = check_once(dry_run=dry_run)
     if dry_run:
         print(res)

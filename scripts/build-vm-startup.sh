@@ -18,6 +18,7 @@ PAYLOAD_B64=$(tar -czf - -C "${ROOT_DIR}/vm-files" \
   mc_watch_xbox_auth.py \
   mc_panel.py \
   mc_turbo.py \
+  mc_billing.py \
   mc-panel-ui.html | base64 -w 76)
 
 cat >"$OUT" <<'HEADER_EOF'
@@ -209,6 +210,7 @@ ln -sf "${TOOLS_DIR}/mc_healer.py" /usr/local/bin/mc-healer.py
 ln -sf "${TOOLS_DIR}/mc_watch_xbox_auth.py" /usr/local/bin/mc-watch-xbox-auth.py
 ln -sf "${TOOLS_DIR}/mc_panel.py" /usr/local/bin/mc-panel.py
 ln -sf "${TOOLS_DIR}/mc_turbo.py" /usr/local/bin/mc-turbo
+ln -sf "${TOOLS_DIR}/mc_billing.py" /usr/local/bin/mc-billing.py
 
 # v4.5 ULTRA カーネル / NVMe Hyperdisk / 64MB UDP / RPS / noatime 限界チューニングを即時適用
 /usr/local/bin/mc-turbo --apply "$MC_DIR" >/dev/null 2>&1 || true

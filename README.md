@@ -20,14 +20,14 @@ Google Cloud の **\$300 無料クレジット（90日間・自動請求なし�
    - Chunky 事前生成中や Web 管理画面での操作中は稼働扱いとして自動延長。
 3. **🌐 総合 Web 管理サイト（`bash mc-gce.sh web`）**
    - 外部ポート公開ゼロ（`127.0.0.1:8765` 限定バインド ＋ Cloud Shell HTTPS Web Preview / SSH トンネル ＋ 256-bit トークン認証）で完全セキュア。
-   - **7 タブ統合ダッシュボード**：リアルタイム CPU/RAM/Hyperdisk/SLP/コスト監視、並列サーバー管理（最大 4 台作成・操作）、ライブコンソール＆クイック操作、10 項目自己修復診断＆イベント履歴、GUI＋生テキスト設定エディタ、Switch 認証コード表示、バックアップ作成・DL・復元＆プラグイン管理。
+   - **8 タブ統合ダッシュボード**：リアルタイム CPU/RAM/Hyperdisk/SLP 監視、**高精度リアルタイム料金・\$300 クレジット残高＆90 日予測（東京実 SKU 単価・停止中ディスク・実測下り通信・GCP 公式額 \$0.00 校正対応）**、並列サーバー管理（最大 4 台）、ライブコンソール、10 項目自己修復、設定エディタ、Switch 認証コード表示、バックアップ・プラグイン管理。
 4. **🖥️ 並列マルチサーバー＆マルチ VM 対応**
    - **1 台の VM で最大 4 サーバー同時並列稼働**：`main`（Java `25565` / Bedrock `19132`）＋追加 3 スロット（`25566〜25568` / `19133〜19135`）。物理 RAM の 75% を超えない自動メモリ保護付き。
    - **複数 VM の同時管理**：`bash deploy.sh --name mc-2 --machine-type c4d-standard-2` のように 1 アカウント内で複数 VM も管理可能（`bash mc-gce.sh vms` で稼働 vCPU 合計 `/ 8 vCPU` を常時確認、`bash mc-gce.sh --vm mc-2 start` で個別操作）。
 5. **🎮 Switch / Switch 2 フレンド 20 秒自動招待 ＆ 24 時間 Wake-on-Join**
    - `bash mc-gce.sh setup-switch`：`MCXboxBroadcast` の `friend-sync.update-interval: 20` / `auto-friend: true` / `initial-invite: true` / `expiry.enabled: false` を自動構成し、**フレンド追加後 20 秒以内に自動承認＆ワールド招待**！
    - `bash mc-gce.sh setup-wake`：Google Cloud 常時無料枠 `e2-micro`（`us-west1`）に 24 時間常駐ゲートウェイ `mc-wake` を構築。**東京メイン VM 停止中でも Switch のフレンド欄に「🟢 プレイ中（参加で自動起動！）」を表示し、誰かが入ろうとした瞬間だけ東京 Zen 5 VM を自動起動**します（ゲーム中の UDP 通信は Switch ↔ 東京 VM 直接通信のためラグなし）。
-6. **⚡ v4.5 ULTRA 6 層限界高速化エンジン（`mc-turbo` / `bash mc-gce.sh turbo`）**
+6. **⚡ v4.6 ULTRA 6 層限界高速化エンジン（`mc-turbo` / `bash mc-gce.sh turbo`）**
    - **Layer 1 カーネル / NVMe / ネットワーク**：`noatime,nodiratime`、NVMe `scheduler=none` / `rq_affinity=2` / `nr_requests=1024`、TCP BBR ＋ **64 MB UDP/TCP ソケットバッファ**、`busy_poll=50`、NIC RPS 全コア分散、`Nice=-15` / `OOMScoreAdjust=-900`。
    - **Layer 2 DDR5 PageCache 並列先読み**：サーバー JAR・ライブラリ・アクティブワールド `.mca` を Linux の DDR5 RAM ページキャッシュへ非同期プリロード（データ消失リスクゼロで RAM 速度読込）。
    - **Layer 3 Java 25 ULTRA JVM**：**JEP 519 Compact Object Headers (`-XX:+UseCompactObjectHeaders`)** ＋ 適応型 Generational ZGC ＋ AVX-512 SIMD Vector API ＋ NUMA ＋ SegmentedCodeCache 512MB ＋ `ExecStartPre` 単一起動化（起動時の二重再起動・同期バックアップ・AlwaysPreTouch 遅延を完全排除）。
@@ -44,7 +44,7 @@ Google Cloud の **\$300 無料クレジット（90日間・自動請求なし�
 git clone https://github.com/sc8z35a-collab/minecraft-gce.git && cd minecraft-gce && bash deploy.sh
 ```
 
-### 既存のサーバーを v4.5 ULTRA へ無停止アップグレード（ワールド保持）
+### 既存のサーバーを v4.6 ULTRA へ無停止アップグレード（ワールド保持）
 ```bash
 cd ~/minecraft-gce && git pull && bash mc-gce.sh upgrade
 ```
@@ -55,8 +55,9 @@ cd ~/minecraft-gce && git pull && bash mc-gce.sh upgrade
 
 | コマンド | 内容 |
 | --- | --- |
+| `bash mc-gce.sh web` | **総合 Web 管理サイトを開く**（8 タブ / 高精度課金・クレジット監視含む / ポート 8080） |
 | `bash mc-gce.sh turbo [--pregen 1500]` | **6 層 ULTRA 限界高速化**（カーネル・NVMe・DDR5 先読み・診断＋任意の Chunky 事前生成） |
-| `bash mc-gce.sh web` | **総合 Web 管理サイトを開く**（Cloud Shell「ウェブでプレビュー」ポート 8080 ＆ 直リンク表示） |
+| `bash mc-gce.sh disk-eco` / `disk-boost` | Hyperdisk を無停止で無料ベースライン（3000 IOPS / 140 MB/s・90 日で約 \$168 節約）⇔ 高負荷モード切替 |
 | `bash mc-gce.sh start` / `stop` | VM の起動 / 全ワールド安全保存して停止 |
 | `bash mc-gce.sh status` | CPU・RAM・空き容量・無人自動停止残り・Switch 配信・全並列スロットを一括表示 |
 | `bash mc-gce.sh heal` | **10 項目自己修復エンジンを即時実行**（`--report` で診断レポート JSON 表示） |

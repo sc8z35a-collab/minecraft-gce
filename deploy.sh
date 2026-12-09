@@ -19,8 +19,8 @@ REGION="asia-northeast1"
 MACHINE_TYPE="auto"
 MIN_CPU_PLATFORM=""
 DISK_SIZE="40GB"
-DISK_IOPS="10000"
-DISK_THROUGHPUT="500"
+DISK_IOPS="3000"
+DISK_THROUGHPUT="140"
 PROVISIONING="STANDARD"
 MC_ENGINE="purpur"
 MC_VERSION="latest"
@@ -56,8 +56,8 @@ usage() {
                              第2位: c4-standard-8 + Intel Granite Rapids (最大4.2GHz / 30GB DDR5)
   --min-cpu-platform <CPU>   CPU プラットフォーム固定 (例: "Intel Granite Rapids")
   --disk-size <SIZE>         ディスク容量 (既定: 40GB)
-  --disk-iops <N>            Hyperdisk Balanced IOPS (既定: 10000 / 3000で無料ベースライン)
-  --disk-throughput <MB/s>   Hyperdisk Balanced スループット (既定: 500 / 140で無料ベースライン)
+  --disk-iops <N>            Hyperdisk Balanced IOPS (既定: 3000 = 追加課金ゼロの無料ベースライン / 10000等で増速可)
+  --disk-throughput <MB/s>   Hyperdisk Balanced スループット (既定: 140 = 無料ベースライン / 500等で増速可)
   --static-ip                GCE 固定外部 IP を自動予約して割り当て (再起動しても IP が不変・BedrockConnect 最適)
   --switch-friend            MCXboxBroadcast (Switch/Switch 2 フレンド欄1タップ参加拡張) も初期導入
   --spot                     Spot VM で作成（約40〜70%安いが稀に強制停止の可能性あり）

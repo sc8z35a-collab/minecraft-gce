@@ -28,6 +28,7 @@ import mc_lib as lib  # noqa: E402
 import mc_multi as multi  # noqa: E402
 import mc_healer as healer  # noqa: E402
 import mc_turbo as turbo  # noqa: E402
+import mc_billing as billing  # noqa: E402
 
 PANEL_HOST = os.environ.get("MC_PANEL_HOST", "127.0.0.1")
 PANEL_PORT = int(os.environ.get("MC_PANEL_PORT", "8765"))
@@ -318,6 +319,7 @@ class PanelHandler(http.server.BaseHTTPRequestHandler):
                 hst = healer.load_healer_state()
                 healer_reports = [healer.build_health_report(s, healer._slot_state(hst, s["id"])) for s in lib.load_slots()]
                 cost = lib.estimate_cost(hw["machine_type"], act["uptime_sec"])
+                bill = billing.tick_ledger()
                 self._send_json({
                     "hardware": hw,
                     "cpu_percent": cpu_pct,
@@ -338,7 +340,12 @@ class PanelHandler(http.server.BaseHTTPRequestHandler):
                         "recent_events": lib.read_events(12),
                     },
                     "cost": cost,
+                    "billing": bill,
                 })
+                return
+
+            if path == "/api/billing":
+                self._send_json(billing.tick_ledger())
                 return
 
             if path == "/api/logs":
@@ -709,6 +716,25 @@ class PanelHandler(http.server.BaseHTTPRequestHandler):
                     "report": rep,
                     "message": f"⚡ ULTRA 最適化完了！(DDR5 先読み: {w_res['warmed_mb']} MB / {w_res['elapsed_sec']}秒)",
                 })
+                return
+
+            if path == "/api/billing/calibrate":
+                actual = float(body["actual_spent_usd"]) if body.get("actual_spent_usd") not in (None, "") else None
+                rate = float(body["usd_jpy_rate"]) if body.get("usd_jpy_rate") not in (None, "") else None
+                credit = float(body["credit_total_usd"]) if body.get("credit_total_usd") not in (None, "") else None
+                start_iso = str(body.get("trial_start_iso") or "").strip() or None
+                iops = int(body["disk_iops"]) if body.get("disk_iops") not in (None, "") else None
+                tp = int(body["disk_throughput"]) if body.get("disk_throughput") not in (None, "") else None
+                res = billing.calibrate(
+                    actual_spent_usd=actual,
+                    trial_start_iso=start_iso,
+                    usd_jpy_rate=rate,
+                    credit_total_usd=credit,
+                    disk_iops=iops,
+                    disk_throughput=tp,
+                )
+                lib.log_event("billing", "info", f"課金台帳を校正しました (累計: ${res['total_usd']:.4f} / 残高: ${res['remaining_usd']:.2f})")
+                self._send_json({"ok": True, "billing": res, "message": f"💰 課金台帳を同期しました（累計 ${res['total_usd']:.4f} / 残高 ${res['remaining_usd']:.2f}）"})
                 return
 
             self._send_json({"error": "Not found"}, status=404)

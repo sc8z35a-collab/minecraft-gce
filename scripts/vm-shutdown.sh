@@ -13,5 +13,6 @@ done
 if sudo -u minecraft tmux -L mc-srv has-session -t mc 2>/dev/null; then
   /usr/local/bin/mc-graceful-stop main || true
 fi
+/usr/local/bin/mc-billing.py >/dev/null 2>&1 || true
 sync
-logger -t mc-shutdown "全 Minecraft サーバーの安全停止とディスク同期が完了しました。"
+logger -t mc-shutdown "全 Minecraft サーバーの安全停止と課金台帳・ディスク同期が完了しました。"

@@ -32,13 +32,13 @@ STARTUP_BYTES=$(wc -c <"$ROOT_DIR/scripts/vm-startup.sh")
 [[ "$STARTUP_BYTES" -lt 240000 ]] || { echo "[FAIL] vm-startup.sh exceeds 240KB: $STARTUP_BYTES" >&2; exit 1; }
 echo "  OK: vm-startup.sh size = ${STARTUP_BYTES} bytes (< 256 KiB GCE limit)"
 
-echo "[TEST 2] vm-files/ 全 10 Python モジュール構文コンパイル + vm-startup.sh 埋め込みシェルスクリプト検証..."
+echo "[TEST 2] vm-files/ 全 11 Python モジュール構文コンパイル + vm-startup.sh 埋め込みシェルスクリプト検証..."
 python3 - "$ROOT_DIR" "$TMP_DIR" <<'PYEOF'
 import glob, os, py_compile, re, subprocess, sys
 
 root, tmp = sys.argv[1], sys.argv[2]
 py_files = sorted(glob.glob(os.path.join(root, "vm-files", "*.py")))
-assert len(py_files) == 10, f"Expected 10 python modules in vm-files/, found {len(py_files)}"
+assert len(py_files) == 11, f"Expected 11 python modules in vm-files/, found {len(py_files)}"
 for p in py_files:
     py_compile.compile(p, doraise=True)
     print(f"  OK (py): {os.path.basename(p)}")
@@ -416,6 +416,8 @@ lib.write_properties(os.path.join(lib.MC_MAIN_DIR, "server.properties"), {"motd"
 lib.save_env_file(lib.WATCHDOG_ENV, {"IDLE_STOP_MIN": "15", "AUTO_STOP_MIN": "65"})
 panel.PANEL_TOKEN = "test-secret-token-256bit-value"
 panel.UI_HTML_PATH = os.path.join(sys.argv[1], "mc-panel-ui.html")
+panel.billing.LEDGER_FILE = os.path.join(tmp, "p_billing.json")
+panel.billing.META_SYNC_FILE = os.path.join(tmp, "p_billing_meta.json")
 
 httpd = panel.ThreadedHTTPServer(("127.0.0.1", 0), panel.PanelHandler)
 port = httpd.server_address[1]
@@ -434,12 +436,25 @@ try:
     with urllib.request.urlopen(f"{base}/?token={panel.PANEL_TOKEN}", timeout=3) as r:
         assert r.status == 200
         assert "HttpOnly" in (r.headers.get("Set-Cookie") or "")
-        assert "GCE Hyper Minecraft Command Center" in r.read().decode("utf-8")
+        body_html = r.read().decode("utf-8")
+        assert "GCE Hyper Minecraft Command Center" in body_html
+        assert "tab-billing" in body_html
 
-    # 3) 認証済み API: overview / healer / config 保存 / timer 更新
+    # 3) 認証済み API: overview / billing / calibrate / config 保存 / turbo
     hdr = {"X-MC-Token": panel.PANEL_TOKEN, "Content-Type": "application/json"}
     ov = json.loads(urllib.request.urlopen(urllib.request.Request(f"{base}/api/overview", headers=hdr), timeout=3).read())
-    assert "hardware" in ov and "slots" in ov and ov["activity"]["idle_stop_min"] == 15
+    assert "hardware" in ov and "slots" in ov and "billing" in ov and ov["activity"]["idle_stop_min"] == 15
+
+    b_get = json.loads(urllib.request.urlopen(urllib.request.Request(f"{base}/api/billing", headers=hdr), timeout=3).read())
+    assert b_get["credit_total_usd"] == 300.0 and "forecasts_90d" in b_get
+
+    req_cal = urllib.request.Request(
+        f"{base}/api/billing/calibrate",
+        data=json.dumps({"actual_spent_usd": 12.34, "usd_jpy_rate": 150, "trial_start_iso": "2026-12-09"}).encode(),
+        headers=hdr, method="POST"
+    )
+    res_cal = json.loads(urllib.request.urlopen(req_cal, timeout=3).read())
+    assert res_cal["ok"] is True and abs(res_cal["billing"]["total_usd"] - 12.34) < 0.01
 
     req_cfg = urllib.request.Request(
         f"{base}/api/config",
@@ -458,7 +473,7 @@ try:
         assert e.code == 400
 finally:
     httpd.shutdown()
-print("  OK: Web 管理サイト実 HTTP 認証・API・設定保存・パストラバーサル防御すべて合格！")
+print("  OK: Web 管理サイト実 HTTP 認証・API・高精度課金/校正・設定保存・パストラバーサル防御すべて合格！")
 PYEOF
 
 echo "[TEST 9] mc_wake_proxy.py: 停止中 GET Ping は VM を起こさず、POST 参加時のみ自動起動するテスト..."
@@ -547,12 +562,12 @@ bash -c '
 '
 echo "  OK: deploy.sh バリデーション & ディスク判定合格！"
 
-echo "[TEST 12] mc-gce.sh: v4.5 ULTRA コマンド群ヘルプ確認..."
+echo "[TEST 12] mc-gce.sh: v4.6 ULTRA コマンド群ヘルプ確認..."
 HELP_OUT=$(bash "$ROOT_DIR/mc-gce.sh" --help)
-for sub in web turbo heal servers setup-switch setup-wake static-ip upgrade vms; do
+for sub in web turbo disk-eco disk-boost heal servers setup-switch setup-wake static-ip upgrade vms; do
   grep -q "$sub" <<<"$HELP_OUT"
 done
-echo "  OK: mc-gce.sh v4.5 ULTRA 全コマンド確認合格！"
+echo "  OK: mc-gce.sh v4.6 ULTRA 全コマンド確認合格！"
 
 echo "[TEST 13] cloudshell-bundle.sh: 自己展開 & 整合性確認..."
 HOME="$TMP_DIR/fake_home" bash "$ROOT_DIR/cloudshell-bundle.sh" --extract-only >/dev/null
@@ -602,6 +617,60 @@ turbo.print_report(rep, warm=warm)
 print("  OK: DDR5 PageCache 並列先読み & 6層 ULTRA 診断レポート完全合格！")
 PYEOF
 
+echo "[TEST 16] mc_billing.py: 東京実SKU秒単位課金・停止中ギャップ・Egress・90日予測・公式額校正テスト..."
+python3 - "$ROOT_DIR/vm-files" "$TMP_DIR" <<'PYEOF'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+tmp = sys.argv[2]
+import mc_lib as lib
+import mc_billing as b
+
+lib.STATE_DIR = os.path.join(tmp, "b_state")
+b.LEDGER_FILE = os.path.join(tmp, "b_ledger.json")
+b.META_SYNC_FILE = os.path.join(tmp, "b_meta.json")
+
+hw_eco = {
+    "machine_type": "c4d-standard-8",
+    "zone": "asia-northeast1-b",
+    "is_spot": False,
+    "disk_type": "hyperdisk-balanced",
+    "disk_size_gb": 40,
+    "disk_iops": 3000,
+    "disk_throughput": 140,
+    "has_static_ip": False,
+    "has_wake_gw": False,
+    "meta_synced": True,
+}
+t0 = 1800000000
+# 1) セッション1: 1時間稼働 + 1 GiB 下り通信
+s1 = b.tick_ledger(now=t0, hw_override=hw_eco, boot_id_override="boot-1", uptime_override=0.0, tx_bytes_override=0)
+s1_end = b.tick_ledger(now=t0 + 3600, hw_override=hw_eco, boot_id_override="boot-1", uptime_override=3600.0, tx_bytes_override=1024**3)
+# 1h compute ($0.4854) + 1h IP ($0.005) + 1h disk ($4/730=$0.0055) + 1GiB egress ($0.12) = ~$0.6159
+assert abs(s1_end["breakdown"]["compute_usd"] - 0.4854) < 0.001
+assert abs(s1_end["breakdown"]["egress_usd"] - 0.1200) < 0.001
+assert abs(s1_end["total_usd"] - 0.6159) < 0.005
+
+# 2) 24時間停止した後にセッション2起動 (停止中のディスク課金が正確に計上され、前回セッションが履歴に入る!)
+s2 = b.tick_ledger(now=t0 + 3600 + 86400 + 60, hw_override=hw_eco, boot_id_override="boot-2", uptime_override=60.0, tx_bytes_override=0)
+assert len(s2["sessions"]) == 1
+assert s2["breakdown"]["total_stopped_hours"] >= 23.9
+assert s2["breakdown"]["disk_capacity_usd"] > 0.13  # 25時間分の $4/月 = ~$0.137
+
+# 3) Hyperdisk 10000 IOPS / 500 MB/s だと 90日節約警告額が > $150 になること
+hw_boost = dict(hw_eco, disk_iops=10000, disk_throughput=500)
+s_boost = b.tick_ledger(now=t0 + 3600 + 86400 + 120, hw_override=hw_boost, boot_id_override="boot-2", uptime_override=120.0, tx_bytes_override=0)
+assert s_boost["rates"]["extra_disk_90d_savings_usd"] > 150.0
+
+# 4) 毎日6時間 (eco) なら $300 以内、24時間つけっぱなし (c4d-standard-8) は $300 超過と正しく判定されること
+f_map = {f["hours_per_day"]: f["fits_in_300"] for f in s2["forecasts_90d"]}
+assert f_map[4] is True and f_map[24] is False
+
+# 5) GCP 公式額校正で誤差 $0.00 に完全一致すること
+cal = b.calibrate(actual_spent_usd=5.55, usd_jpy_rate=150.0)
+assert abs(cal["total_usd"] - 5.55) < 0.01
+print("  OK: 高精度東京実SKU課金・停止中ギャップ・Egress・90日予測・公式校正テスト完全合格！")
+PYEOF
+
 echo "=================================================================="
-echo " ✅ 全 15 スイートの v4.5 ULTRA 総合自動検証テストに完全合格しました！"
+echo " ✅ 全 16 スイートの v4.6 ULTRA 総合自動検証テストに完全合格しました！"
 echo "=================================================================="

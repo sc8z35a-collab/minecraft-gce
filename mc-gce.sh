@@ -42,6 +42,8 @@ usage() {
   web [ポート]                 総合 Web 管理サイトを安全な SSH トンネルで起動 (既定: 8080 / Cloud Shell Web Preview 対応)
   turbo [--pregen [半径]|--report]
                                6層 ULTRA 限界高速化 (カーネル/NVMe/64MB UDP/DDR5先読み/7設定/任意Chunky事前生成) を即時実行
+  disk-eco                     Hyperdisk を無停止で無料ベースライン (3000 IOPS / 140 MB/s) へ変更 (90日で約 $168 節約!)
+  disk-boost                   Hyperdisk を無停止で高負荷モード (10000 IOPS / 500 MB/s) へ変更
   heal [--report|--force]      10項目自律自己修復エンジンを即時実行 / 診断レポート表示
   servers <list|create|start|stop|restart|delete> [...]
                                1台の VM 内で最大 4 サーバーを並列管理 (ポート 25565-25568 / 19132-19135)
@@ -50,7 +52,7 @@ usage() {
   setup-wake [オプション]      停止中でも Switch フレンドに「プレイ中」表示＆参加で自動起動する 24h Wake-on-Join GW を構築
                                オプション: --resize-4vcpu / --status / --reauth / --destroy
   static-ip [on|off|status]    GCE 固定外部 IP の有効化（無停止昇格対応）・解除・状態確認
-  upgrade                      既存の VM をワールド保持のまま最新 v4.5 ULTRA へ自動アップグレード
+  upgrade                      既存の VM をワールド保持のまま最新 v4.6 ULTRA へ自動アップグレード
   vms                          プロジェクト内の全 VM と稼働 vCPU 合計 (/ 8 vCPU 無料上限) を一覧表示
 
 基本操作:
@@ -140,8 +142,42 @@ ensure_vm_running() {
   fi
 }
 
+sync_billing_meta() {
+  # 実 GCE マシン/ディスク(IOPS・帯域)/固定IP/Wake GW 構成を VM の /etc/mc-billing-meta.json へ自動同期
+  local vm_json disk_json wake_st static_ip meta_json
+  vm_json=$(gcloud compute instances describe "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" --format=json 2>/dev/null || echo "{}")
+  disk_json=$(gcloud compute disks describe "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" --format=json 2>/dev/null || echo "{}")
+  static_ip=$(get_static_ip_addr)
+  wake_st=$(gcloud compute instances describe "mc-wake" --project="$PROJECT_ID" --zone="us-west1-b" --format='get(status)' 2>/dev/null || echo "")
+  meta_json=$(python3 - "$vm_json" "$disk_json" "$static_ip" "$wake_st" "$ZONE" <<'PYEOF'
+import json, sys
+vm = json.loads(sys.argv[1] or "{}")
+dk = json.loads(sys.argv[2] or "{}")
+mt = vm.get("machineType", "").rsplit("/", 1)[-1] or "c4d-standard-8"
+sched = vm.get("scheduling", {})
+is_spot = sched.get("provisioningModel") == "SPOT" or bool(sched.get("preemptible", False))
+dt = dk.get("type", "").rsplit("/", 1)[-1] or ("hyperdisk-balanced" if mt.startswith(("c4-", "c4d-")) else "pd-ssd")
+meta = {
+    "machine_type": mt,
+    "zone": sys.argv[5],
+    "is_spot": is_spot,
+    "disk_type": dt,
+    "disk_size_gb": int(dk.get("sizeGb") or 40),
+    "disk_iops": int(dk.get("provisionedIops") or (3000 if dt == "hyperdisk-balanced" else 0)),
+    "disk_throughput": int(dk.get("provisionedThroughput") or (140 if dt == "hyperdisk-balanced" else 0)),
+    "has_static_ip": bool(sys.argv[3].strip()),
+    "has_wake_gw": sys.argv[4].strip() == "RUNNING",
+}
+print(json.dumps(meta))
+PYEOF
+)
+  gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
+    --command="printf '%s\n' $(printf '%q' "$meta_json") | sudo tee /etc/mc-billing-meta.json >/dev/null" \
+    --quiet >/dev/null 2>&1 || true
+}
+
 upgrade_vm_to_v4() {
-  echo "[UPGRADE] VM (${INSTANCE_NAME} @ ${ZONE}) を最新 v4.5 ULTRA (6層限界高速化・Web管理・10項目自己修復・4並列) へ更新中..."
+  echo "[UPGRADE] VM (${INSTANCE_NAME} @ ${ZONE}) を最新 v4.6 ULTRA (高精度課金監視・6層限界高速化・Web管理・10項目自己修復・4並列) へ更新中..."
   # ファイアウォールも 4 並列ポート対応へ自動拡張
   if gcloud compute firewall-rules describe "$FIREWALL_RULE" --project="$PROJECT_ID" >/dev/null 2>&1; then
     gcloud compute firewall-rules update "$FIREWALL_RULE" \
@@ -157,12 +193,13 @@ upgrade_vm_to_v4() {
     --project="$PROJECT_ID" --zone="$ZONE" --quiet
   gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
     --command="sudo bash /tmp/mc-startup-v4.sh && rm -f /tmp/mc-startup-v4.sh" --quiet
-  echo "[OK] VM の v4.5 ULTRA アップグレードが完了しました！（ワールドデータは完全保持されています）"
+  sync_billing_meta
+  echo "[OK] VM の v4.6 ULTRA アップグレードが完了しました！（ワールドデータは完全保持されています）"
 }
 
 ensure_vm_v4() {
   if gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
-    --command="test -x /usr/local/bin/mc-panel.py && test -x /usr/local/bin/mc-healer.py && test -x /usr/local/bin/mc-turbo" --quiet >/dev/null 2>&1; then
+    --command="test -x /usr/local/bin/mc-panel.py && test -x /usr/local/bin/mc-healer.py && test -x /usr/local/bin/mc-turbo && test -x /usr/local/bin/mc-billing.py" --quiet >/dev/null 2>&1; then
     return 0
   fi
   upgrade_vm_to_v4
@@ -281,6 +318,7 @@ PYEOF
     fi
     ensure_vm_running
     ensure_vm_v4
+    sync_billing_meta
     gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
       --command="sudo systemctl enable --now mc-panel.service" --quiet >/dev/null 2>&1 || true
     TOKEN=$(gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
@@ -302,6 +340,26 @@ PYEOF
     echo "=================================================================="
     exec gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" -- \
       -4 -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L "127.0.0.1:${LOCAL_PORT}:127.0.0.1:8765"
+    ;;
+
+  disk-eco)
+    require_project
+    echo "[DISK] Hyperdisk (${INSTANCE_NAME} @ ${ZONE}) を無停止で無料ベースライン (3000 IOPS / 140 MB/s) へ変更中..."
+    gcloud compute disks update "$INSTANCE_NAME" \
+      --project="$PROJECT_ID" --zone="$ZONE" \
+      --provisioned-iops=3000 --provisioned-throughput=140 --quiet
+    sync_billing_meta
+    echo "✅ 無料ベースライン (3000 IOPS / 140 MB/s) へ変更完了！（停止中のディスク維持費が約 \$60/月 → 約 \$4/月へ激減、90日で約 \$168 節約！）"
+    ;;
+
+  disk-boost)
+    require_project
+    echo "[DISK] Hyperdisk (${INSTANCE_NAME} @ ${ZONE}) を無停止で高負荷モード (10000 IOPS / 500 MB/s) へ変更中..."
+    gcloud compute disks update "$INSTANCE_NAME" \
+      --project="$PROJECT_ID" --zone="$ZONE" \
+      --provisioned-iops=10000 --provisioned-throughput=500 --quiet
+    sync_billing_meta
+    echo "✅ 高負荷モード (10000 IOPS / 500 MB/s) へ変更完了！（※停止中も超過 IOPS/帯域の課金が発生します）"
     ;;
 
   turbo)
