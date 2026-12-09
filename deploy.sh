@@ -28,8 +28,8 @@ MC_MEMORY="auto"
 MC_GC="zgc"
 AUTO_STOP_MIN="65"
 IDLE_STOP_MIN="15"
-VIEW_DISTANCE="20"
-SIM_DISTANCE="10"
+VIEW_DISTANCE="14"
+SIM_DISTANCE="8"
 MC_DIFFICULTY="normal"
 MC_GAMEMODE="survival"
 MC_MAX_PLAYERS="20"
@@ -68,8 +68,8 @@ usage() {
   --gc <zgc|g1gc>            GC方式 (既定: zgc = Java 25 Generational ZGC + THP + SIMD)
   --auto-stop-min <MIN>      起動後の最大自動停止時間 [分] (既定: 65 / 0で無効)
   --idle-stop-min <MIN>      無人状態での自動停止時間 [分] (既定: 15 / 0で無効)
-  --view-distance <N>        描画距離チャンク数 (既定: 20)
-  --sim-distance <N>         シミュレーション距離チャンク数 (既定: 10)
+  --view-distance <N>        描画距離チャンク数 (既定: 14 / Web管理画面から最大32まで変更可)
+  --sim-distance <N>         シミュレーション距離チャンク数 (既定: 8)
   --difficulty <DIFF>        難易度 peaceful|easy|normal|hard (既定: normal)
   --gamemode <MODE>          ゲームモード survival|creative|adventure (既定: survival)
   --seed <SEED>              ワールドシード値 (省略時はランダム)
@@ -114,6 +114,22 @@ while [[ $# -gt 0 ]]; do
     *) echo "[ERROR] 不明なオプション: $1" >&2; usage; exit 1 ;;
   esac
 done
+
+# 入力バリデーション (バグ・誤入力の根本防止)
+if ! [[ "$INSTANCE_NAME" =~ ^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$ ]]; then
+  echo "[ERROR] --name は英小文字で始まり、英小文字・数字・ハイフンのみ (最大63文字) で指定してください: ${INSTANCE_NAME}" >&2
+  exit 1
+fi
+for num_var in AUTO_STOP_MIN IDLE_STOP_MIN VIEW_DISTANCE SIM_DISTANCE MC_MAX_PLAYERS DISK_IOPS DISK_THROUGHPUT; do
+  if ! [[ "${!num_var}" =~ ^[0-9]+$ ]]; then
+    echo "[ERROR] ${num_var} は 0 以上の整数で指定してください: ${!num_var}" >&2
+    exit 1
+  fi
+done
+if ! [[ "$MC_ENGINE" =~ ^(purpur|paper)$ ]]; then
+  echo "[ERROR] --engine は purpur または paper を指定してください: ${MC_ENGINE}" >&2
+  exit 1
+fi
 
 # 前提チェック
 if ! command -v gcloud >/dev/null 2>&1; then
@@ -160,9 +176,10 @@ fi
 STATIC_IP_NAME="${INSTANCE_NAME}-ip"
 STATIC_IP_ADDR=""
 CREATED_STATIC_IP="false"
+FIREWALL_PORTS="tcp:25565-25568,udp:19132-19135,tcp:19132-19135"
 
 echo "=================================================================="
-echo " 🚀 Google Cloud 2026最強 Minecraft サーバー構築 (Java + 統合版 + Switch)"
+echo " 🚀 Google Cloud v4 超堅牢・自己修復・並列対応 Minecraft サーバー構築"
 echo "=================================================================="
 echo "  プロジェクト   : ${PROJECT_ID}"
 echo "  インスタンス名 : ${INSTANCE_NAME}"
@@ -170,19 +187,32 @@ echo "  リージョン/ゾーン: ${ZONE} (${TARGET_REGION})"
 echo "  マシン選択     : ${MACHINE_TYPE} (第1候補: c4d-standard-8 AMD Zen 5 4.1GHz)"
 echo "  ストレージ     : Hyperdisk Balanced ${DISK_SIZE} (${DISK_IOPS} IOPS / ${DISK_THROUGHPUT} MB/s)"
 echo "  外部 IP 方式   : $([[ "$USE_STATIC_IP" == "true" ]] && echo "固定IP (${STATIC_IP_NAME})" || echo '可変IP (後から bash mc-gce.sh static-ip on で固定化可)')"
-echo "  Switch 配信    : $([[ "$ENABLE_SWITCH_FRIEND" == "true" ]] && echo 'MCXboxBroadcast 初期導入' || echo '後から bash mc-gce.sh setup-switch で1発導入可')"
-echo "  サーバー構成   : ${MC_ENGINE} (${MC_VERSION}) + GeyserMC + Floodgate + Chunky + ViaVersion"
+echo "  Switch 配信    : $([[ "$ENABLE_SWITCH_FRIEND" == "true" ]] && echo 'MCXboxBroadcast 初期導入 (20秒自動招待)' || echo '後から bash mc-gce.sh setup-switch で1発導入可')"
+echo "  サーバー構成   : ${MC_ENGINE} (${MC_VERSION}) + GeyserMC + Floodgate + 最大4並列 + 10項目自己修復 + Web管理サイト"
 echo "  JVM 最適化     : Java 25 LTS + SIMD Vector API + ${MC_GC} + Transparent HugePages"
-echo "  自動停止       : 最大 ${AUTO_STOP_MIN} 分 / 無人 ${IDLE_STOP_MIN} 分"
+echo "  自動停止       : 無人/無操作 ${IDLE_STOP_MIN} 分 (完全クレジット保護) / 最大 ${AUTO_STOP_MIN} 分"
 echo "=================================================================="
 
 # 1. Compute Engine API 有効化
 echo "[STEP 1/4] Compute Engine API を確認・有効化中..."
 gcloud services enable compute.googleapis.com --project="$PROJECT_ID" --quiet
 
-# 2. ファイアウォールルール作成 (Java TCP 25565 + 統合版 UDP/TCP 19132)
-echo "[STEP 2/4] ファイアウォールルール (${FIREWALL_RULE}) を確認・作成中..."
-echo "  (※新規プロジェクトの初回は Compute Engine / ネットワーク初期化のため 1〜3 分かかる場合があります)"
+# 新規プロジェクト初回時の default VPC ネットワーク準備完了を明示待機 (ハングに見える現象を解消)
+echo "[STEP 2/4] VPC ネットワーク & ファイアウォールルール (${FIREWALL_RULE}) を確認・構築中..."
+NET_READY="false"
+for i in $(seq 1 24); do
+  if gcloud compute networks describe default --project="$PROJECT_ID" --format='value(name)' >/dev/null 2>&1; then
+    NET_READY="true"
+    break
+  fi
+  printf "  ... 初回 Compute Engine ネットワーク初期化中 (%d秒経過)\n" "$(( i * 5 ))"
+  sleep 5
+done
+if [[ "$NET_READY" != "true" ]]; then
+  echo "[WARN] default ネットワークの確認に時間がかかっていますが、ファイアウォール作成を続行します..."
+fi
+
+# 2. ファイアウォールルール作成・自動拡張 (並列4スロット分: Java 25565-25568 + 統合版 19132-19135)
 if ! gcloud compute firewall-rules describe "$FIREWALL_RULE" --project="$PROJECT_ID" --format='value(name)' >/dev/null 2>&1; then
   gcloud compute firewall-rules create "$FIREWALL_RULE" \
     --project="$PROJECT_ID" \
@@ -190,14 +220,24 @@ if ! gcloud compute firewall-rules describe "$FIREWALL_RULE" --project="$PROJECT
     --priority=1000 \
     --network=default \
     --action=ALLOW \
-    --rules=tcp:25565,udp:19132,tcp:19132 \
+    --rules="$FIREWALL_PORTS" \
     --source-ranges=0.0.0.0/0 \
     --target-tags=minecraft-server \
-    --description="Allow Minecraft Java (TCP 25565) and Bedrock/Geyser NetherNet (UDP+TCP 19132)" \
+    --description="Allow Minecraft Java (TCP 25565-25568) and Bedrock/Geyser NetherNet (UDP+TCP 19132-19135)" \
     --quiet
-  echo "[OK] ファイアウォール開放完了: TCP 25565 (Java) / UDP+TCP 19132 (統合版・Switch)"
+  echo "[OK] ファイアウォール開放完了: TCP 25565-25568 (Java) / UDP+TCP 19132-19135 (統合版・Switch 4並列対応)"
 else
-  echo "[OK] ファイアウォールルール ${FIREWALL_RULE} は既に存在します。"
+  CUR_ALLOWED=$(gcloud compute firewall-rules describe "$FIREWALL_RULE" --project="$PROJECT_ID" --format='value(allowed)' 2>/dev/null || true)
+  if [[ "$CUR_ALLOWED" != *"25568"* ]] || [[ "$CUR_ALLOWED" != *"19135"* ]]; then
+    echo "[UPGRADE] 既存ファイアウォール (${FIREWALL_RULE}) を4並列ポート対応へ拡張中..."
+    gcloud compute firewall-rules update "$FIREWALL_RULE" \
+      --project="$PROJECT_ID" \
+      --rules="$FIREWALL_PORTS" \
+      --quiet
+    echo "[OK] ファイアウォールを 4 並列スロット対応へ拡張しました。"
+  else
+    echo "[OK] ファイアウォールルール ${FIREWALL_RULE} は準備完了しています。"
+  fi
 fi
 
 # 2.5 固定 IP 予約 (--static-ip 指定時)
@@ -315,9 +355,8 @@ try_create_with_iops_fallback() {
   fi
 }
 
-echo "[STEP 3/4] 東京リージョン最強 8 vCPU VM を構築中..."
+echo "[STEP 3/4] 東京リージョン最強 VM を構築中..."
 
-# 既存同名 VM の探索
 EXISTING_ZONE=$(gcloud compute instances list \
   --project="$PROJECT_ID" \
   --filter="name=(${INSTANCE_NAME})" \
@@ -327,12 +366,12 @@ SELECTED_ZONE=""
 SELECTED_MACHINE=""
 
 if [[ -n "$EXISTING_ZONE" ]]; then
-  echo "[INFO] 既存の VM (${INSTANCE_NAME} @ ${EXISTING_ZONE}) が見つかりました。最新スクリプト反映＆起動します..."
+  echo "[INFO] 既存の VM (${INSTANCE_NAME} @ ${EXISTING_ZONE}) が見つかりました。最新 v4 スクリプト反映＆起動します..."
   SELECTED_ZONE="$EXISTING_ZONE"
   TARGET_REGION="${SELECTED_ZONE%-*}"
   gcloud compute instances add-metadata "$INSTANCE_NAME" \
     --project="$PROJECT_ID" --zone="$SELECTED_ZONE" \
-    --metadata="install-mcxbox=${ENABLE_SWITCH_FRIEND}" \
+    --metadata="install-mcxbox=${ENABLE_SWITCH_FRIEND},idle-stop-min=${IDLE_STOP_MIN},auto-stop-min=${AUTO_STOP_MIN}" \
     --metadata-from-file="startup-script=${STARTUP_SCRIPT},shutdown-script=${SHUTDOWN_SCRIPT}" \
     --quiet || true
   gcloud compute instances start "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$SELECTED_ZONE" --quiet
@@ -360,8 +399,6 @@ else
   fi
 
   if [[ "$MACHINE_TYPE" == "auto" ]]; then
-    # 2026年12月時点・無料トライアル 8 vCPU 上限内でのマイクラ シングルスレッド最強順
-    # 形式: "<machine_type>|<min_cpu_platform>"
     CANDIDATES=(
       "c4d-standard-8|"
       "c4-standard-8|Intel Granite Rapids"
@@ -415,7 +452,7 @@ if [[ "$USE_STATIC_IP" == "true" ]]; then
   SAVED_STATIC_NAME="$STATIC_IP_NAME"
 fi
 
-cat >"$CONFIG_OUT" <<EOF
+ENV_CONTENT=$(cat <<EOF
 PROJECT_ID="${PROJECT_ID}"
 INSTANCE_NAME="${INSTANCE_NAME}"
 ZONE="${SELECTED_ZONE}"
@@ -424,15 +461,17 @@ MACHINE_TYPE="${SELECTED_MACHINE}"
 FIREWALL_RULE="${FIREWALL_RULE}"
 STATIC_IP_NAME="${SAVED_STATIC_NAME}"
 EOF
+)
+printf '%s\n' "$ENV_CONTENT" >"$CONFIG_OUT"
+printf '%s\n' "$ENV_CONTENT" >"${SCRIPT_DIR}/.mc-gce.${INSTANCE_NAME}.env"
 
 IP_TAG=$([[ -n "$SAVED_STATIC_NAME" ]] && echo "[固定IP]" || echo "[起動ごとに変化]")
 echo "[OK] VM 作成完了! マシン: ${SELECTED_MACHINE} @ ${SELECTED_ZONE} / 外部IP: ${EXT_IP} ${IP_TAG}"
 
-# 4. 起動完了待機 (初回は Java 25 + Purpur/Paper + Geyser + Floodgate + Chunky + 自動チューニングで 2〜4 分)
+# 4. 起動完了待機
 if [[ "$WAIT_READY" == "true" ]]; then
   echo "[STEP 4/4] 初回セットアップ＆最適化再起動の完了を待機中 (約 2〜4 分かかります)..."
   READY="false"
-  # 初回設定パッチ後の再起動が終わるのを待つため、連続2回応答を確認
   STREAK=0
   for i in $(seq 1 60); do
     if python3 - "$EXT_IP" 25565 <<'PYCHK' 2>/dev/null
@@ -468,7 +507,7 @@ PYCHK
   done
 
   if [[ "$READY" == "true" ]]; then
-    echo "✅ 超性能 Minecraft サーバー (Java + 統合版 + Switch) の起動が完了しました！"
+    echo "✅ 超性能 Minecraft サーバー v4 (自己修復・並列・Web管理対応) の起動が完了しました！"
   else
     echo "⚠️ 5分以内に最終応答を確認できませんでした（まだ初回構築中の可能性があります）。"
     echo "   ログ確認: bash ${SCRIPT_DIR}/mc-gce.sh logs"
@@ -477,22 +516,16 @@ fi
 
 echo ""
 echo "=================================================================="
-echo " 🎮 接続情報 (今すぐプレイできます！)"
+echo " 🎮 接続情報 & v4 管理コマンド"
 echo "=================================================================="
 echo "  マシンタイプ         : ${SELECTED_MACHINE} (${SELECTED_ZONE})"
 echo "  外部 IP ステータス   : ${EXT_IP} ${IP_TAG}"
-echo "  ☕ Java版             : ${EXT_IP}:25565"
-echo "  📱 統合版(スマホ/PC)  : アドレス ${EXT_IP} / ポート 19132"
-echo "     ※統合版は Java アカウント不要 (Floodgate 自動認証) で参加できます！"
-echo "  🎮 Switch / Switch 2 : 以下のどちらか（両方併用も可！）"
-echo "     ★おすすめ(1タップ): bash ${SCRIPT_DIR}/mc-gce.sh setup-switch"
-echo "     ・DNS方式         : 優先DNS 104.238.130.180 / 代替 8.8.8.8 → ${EXT_IP}:19132"
-if [[ -z "$SAVED_STATIC_NAME" ]]; then
-  echo "     ・IP固定化(任意)  : bash ${SCRIPT_DIR}/mc-gce.sh static-ip on"
-fi
-echo "------------------------------------------------------------------"
-echo "  ⚡ 実機性能診断       : bash ${SCRIPT_DIR}/mc-gce.sh bench"
-echo "  🗺️ チャンク事前生成   : bash ${SCRIPT_DIR}/mc-gce.sh pregen 2000"
-echo "  ⏱️ 自動停止           : 最大 ${AUTO_STOP_MIN} 分後 / 全員退出後 ${IDLE_STOP_MIN} 分で自動保存＆VM停止"
-echo "  🛠️ 日常操作           : bash ${SCRIPT_DIR}/mc-gce.sh {start|stop|ip|status|setup-switch|static-ip|destroy}"
+echo "  ☕ Java版             : ${EXT_IP}:25565 (並列スロット: 25566〜25568)"
+echo "  📱 統合版(スマホ/PC)  : アドレス ${EXT_IP} / ポート 19132 (並列: 19133〜19135)"
+echo "  🌐 総合 Web 管理画面  : bash ${SCRIPT_DIR}/mc-gce.sh web"
+echo "  🎮 Switch 1タップ参加 : bash ${SCRIPT_DIR}/mc-gce.sh setup-switch"
+echo "  💤 停止中自動起動GW   : bash ${SCRIPT_DIR}/mc-gce.sh setup-wake"
+echo "  🖥️ 並列サーバー追加   : bash ${SCRIPT_DIR}/mc-gce.sh servers create sub2 --memory-gb 6"
+echo "  🛡️ 自己修復＆診断     : bash ${SCRIPT_DIR}/mc-gce.sh heal"
+echo "  ⏱️ クレジット防衛     : ${IDLE_STOP_MIN}分無操作で自動保存＆VM電源OFF / 最大 ${AUTO_STOP_MIN} 分"
 echo "=================================================================="

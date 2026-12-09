@@ -1,4 +1,7 @@
 .mc-gce.env
+.mc-gce.*.env
 worlds_*.tar.gz
 *.log
 .DS_Store
+__pycache__/
+*.pyc

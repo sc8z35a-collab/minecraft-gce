@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Google Cloud Compute Engine — シャットダウンスクリプト
-# コンソールからの停止や Spot VM プリエンプト時にワールドを安全保存して終了します
+# Google Cloud Compute Engine — v4 シャットダウンスクリプト
+# 全並列スロット (main + minecraft@*.service) のワールドを安全保存して終了します
 # ==============================================================================
 set -euo pipefail
 
-logger -t mc-shutdown "GCE シャットダウンを検知しました。Minecraft サーバーを安全停止します..."
-if systemctl is-active --quiet minecraft.service 2>/dev/null; then
-  systemctl stop minecraft.service || /usr/local/bin/mc-graceful-stop || true
+logger -t mc-shutdown "GCE シャットダウンを検知しました。全 Minecraft サーバーを安全停止します..."
+for svc in $(systemctl list-units --type=service --state=active --no-legend 'minecraft*.service' 2>/dev/null | awk '{print $1}'); do
+  logger -t mc-shutdown "Stopping ${svc}..."
+  systemctl stop "$svc" || true
+done
+if sudo -u minecraft tmux -L mc-srv has-session -t mc 2>/dev/null; then
+  /usr/local/bin/mc-graceful-stop main || true
 fi
 sync
-logger -t mc-shutdown "Minecraft サーバーの安全停止とディスク同期が完了しました。"
+logger -t mc-shutdown "全 Minecraft サーバーの安全停止とディスク同期が完了しました。"

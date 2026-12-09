@@ -1,0 +1,723 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>⚡ GCE Hyper Minecraft Command Center</title>
+<style>
+:root{
+  --bg:#090d1a;--surface:#11182c;--card:#151f38;--card2:#1a2747;--border:#243356;
+  --fg:#e8eefc;--muted:#93a4c8;--accent:#38bdf8;--green:#22c55e;--amber:#f59e0b;--red:#ef4444;--purple:#a855f7;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans JP",sans-serif;font-size:14px;line-height:1.5}
+button,input,select,textarea{font:inherit;color:inherit}
+.topbar{position:sticky;top:0;z-index:20;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:12px 20px;background:rgba(11,16,32,.92);backdrop-filter:blur(10px);border-bottom:1px solid var(--border)}
+.brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:16px}
+.badge{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:700;background:var(--card2);border:1px solid var(--border)}
+.badge.ok{background:rgba(34,197,94,.14);border-color:rgba(34,197,94,.45);color:#4ade80}
+.badge.warn{background:rgba(245,158,11,.14);border-color:rgba(245,158,11,.45);color:#fbbf24}
+.badge.err{background:rgba(239,68,68,.14);border-color:rgba(239,68,68,.45);color:#f87171}
+.nav{display:flex;gap:6px;overflow-x:auto;padding:10px 20px;background:var(--surface);border-bottom:1px solid var(--border)}
+.nav button{white-space:nowrap;padding:8px 14px;border-radius:10px;border:1px solid transparent;background:transparent;color:var(--muted);cursor:pointer;font-weight:600;transition:.15s}
+.nav button:hover{background:var(--card);color:var(--fg)}
+.nav button.active{background:var(--card2);color:#fff;border-color:var(--accent)}
+.wrap{max-width:1360px;margin:0 auto;padding:18px 20px 60px}
+.tab{display:none}.tab.active{display:block}
+.grid{display:grid;gap:14px}
+.g4{grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
+.g3{grid-template-columns:repeat(auto-fit,minmax(290px,1fr))}
+.g2{grid-template-columns:repeat(auto-fit,minmax(360px,1fr))}
+.card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:16px}
+.card h2,.card h3{margin:0 0 12px;font-size:15px;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.kpi{font-size:26px;font-weight:800;font-variant-numeric:tabular-nums}
+.sub{color:var(--muted);font-size:12px}
+.bar{height:8px;border-radius:999px;background:#0b1122;overflow:hidden;margin-top:8px}
+.bar>i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,var(--accent),var(--green));transition:width .4s}
+.bar.warn>i{background:linear-gradient(90deg,#f59e0b,#ef4444)}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.btn{padding:7px 13px;border-radius:9px;border:1px solid var(--border);background:var(--card2);color:var(--fg);cursor:pointer;font-weight:600;font-size:13px;transition:.15s}
+.btn:hover{filter:brightness(1.15)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#041524}
+.btn.ok{background:var(--green);border-color:var(--green);color:#042412}
+.btn.warn{background:var(--amber);border-color:var(--amber);color:#261402}
+.btn.err{background:var(--red);border-color:var(--red);color:#fff}
+.btn.sm{padding:4px 9px;font-size:12px}
+input,select,textarea{background:#0b1122;border:1px solid var(--border);border-radius:9px;padding:8px 11px;color:var(--fg)}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent)}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.console-box{height:420px;overflow-y:auto;background:#060a14;border:1px solid var(--border);border-radius:10px;padding:12px;font-family:ui-monospace,Consolas,monospace;font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-word}
+.log-err{color:#f87171}.log-warn{color:#fbbf24}.log-ok{color:#4ade80}.log-dim{color:#94a3b8}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:9px 10px;border-bottom:1px solid var(--border);text-align:left;vertical-align:middle}
+th{color:var(--muted);font-weight:600;font-size:12px}
+.toast{position:fixed;right:18px;bottom:18px;z-index:50;max-width:420px;padding:12px 16px;border-radius:12px;background:#162344;border:1px solid var(--accent);box-shadow:0 12px 32px rgba(0,0,0,.5);display:none;font-weight:600}
+.code-box{background:#071124;border:1px dashed var(--accent);border-radius:12px;padding:14px;text-align:center}
+.code-big{font-size:28px;font-weight:900;letter-spacing:4px;color:var(--accent);font-family:monospace}
+.prop-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}
+.prop-item label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
+.prop-item input,.prop-item select{width:100%}
+.spark{width:100%;height:46px;display:block;margin-top:6px}
+@media(max-width:640px){.g2,.g3{grid-template-columns:1fr}.topbar{padding:10px 12px}.wrap{padding:12px}}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span>⚡ GCE Hyper Minecraft Command Center</span>
+    <span id="top-health" class="badge ok">● 診断中...</span>
+  </div>
+  <div class="row">
+    <span id="top-ip" class="badge mono">IP: ---</span>
+    <span id="top-idle" class="badge warn">無人停止まで: --分</span>
+    <button class="btn err sm" onclick="poweroffNow()">⏻ VM即時安全停止</button>
+  </div>
+</header>
+
+<nav class="nav" id="tabs">
+  <button class="active" data-tab="overview">📊 ダッシュボード</button>
+  <button data-tab="multi">🖥️ 並列サーバー (最大4台)</button>
+  <button data-tab="console">💻 コンソール＆操作</button>
+  <button data-tab="healer">🛡️ 自己修復センター</button>
+  <button data-tab="config">⚙️ 詳細設定エディタ</button>
+  <button data-tab="switch">🎮 Switch / 統合版</button>
+  <button data-tab="backups">💾 バックアップ＆プラグイン</button>
+</nav>
+
+<main class="wrap">
+  <!-- TAB 1: OVERVIEW -->
+  <section id="tab-overview" class="tab active">
+    <div class="grid g4">
+      <div class="card">
+        <h3>CPU 使用率 <span id="ov-vcpu" class="sub">-- vCPU</span></h3>
+        <div id="ov-cpu" class="kpi">--%</div>
+        <svg id="spark-cpu" class="spark" viewBox="0 0 200 46"></svg>
+        <div id="ov-cpu-model" class="sub">---</div>
+      </div>
+      <div class="card">
+        <h3>メモリ (DDR5 RAM) <span id="ov-ram-pct" class="sub">--%</span></h3>
+        <div id="ov-ram" class="kpi">-- / -- GB</div>
+        <div class="bar"><i id="bar-ram" style="width:0%"></i></div>
+        <div id="ov-ram-cache" class="sub">Page Cache: -- GB</div>
+      </div>
+      <div class="card">
+        <h3>Hyperdisk ストレージ <span id="ov-disk-pct" class="sub">--%</span></h3>
+        <div id="ov-disk" class="kpi">-- / -- GB</div>
+        <div class="bar" id="bar-disk-wrap"><i id="bar-disk" style="width:0%"></i></div>
+        <div id="ov-disk-free" class="sub">空き: -- GB</div>
+      </div>
+      <div class="card">
+        <h3>オンライン人数 (全スロット)</h3>
+        <div id="ov-players" class="kpi">0 / 20</div>
+        <div id="ov-latency" class="sub">応答: -- ms | 稼働時間: --</div>
+        <div id="ov-cost" class="sub" style="margin-top:6px;color:#4ade80">今回の消費目安: $0.00 (約0円)</div>
+      </div>
+    </div>
+
+    <div class="grid g2" style="margin-top:14px">
+      <div class="card">
+        <h2>🎮 接続アドレス (Java / 統合版 / Switch)</h2>
+        <table>
+          <tr><th>☕ Java 版 (PC)</th><td class="mono" id="conn-java">---</td><td><button class="btn sm" onclick="copyEl('conn-java')">コピー</button></td></tr>
+          <tr><th>📱 統合版 (スマホ/PC)</th><td class="mono" id="conn-bedrock">---</td><td><button class="btn sm" onclick="copyEl('conn-bedrock')">コピー</button></td></tr>
+          <tr><th>🎮 Switch フレンド参加</th><td id="conn-switch">---</td><td><button class="btn sm primary" onclick="switchTab('switch')">設定を開く</button></td></tr>
+        </table>
+        <div class="row" style="margin-top:12px">
+          <span class="badge" id="hw-avx">AVX-512</span>
+          <span class="badge" id="hw-thp">THP</span>
+          <span class="badge" id="hw-bbr">TCP BBR</span>
+          <span class="badge" id="hw-java">Java 25</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>⏱️ クレジット防衛 自動停止タイマー</h2>
+        <div class="grid g2" style="gap:10px">
+          <div style="background:#0b1122;padding:12px;border-radius:10px;border:1px solid var(--border)">
+            <div class="sub">無人・無操作 自動停止 (既定15分)</div>
+            <div id="timer-idle-big" class="kpi" style="font-size:22px;color:var(--amber)">-- 分</div>
+            <div id="timer-idle-sub" class="sub">現在アイドル: 0分 / 15分</div>
+          </div>
+          <div style="background:#0b1122;padding:12px;border-radius:10px;border:1px solid var(--border)">
+            <div class="sub">最大連続稼働 リミット</div>
+            <div id="timer-hard-big" class="kpi" style="font-size:22px;color:var(--accent)">-- 分</div>
+            <div class="sub">1時間遊び切り防止ガード</div>
+          </div>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <button class="btn sm" onclick="updateTimer({extend_min:30})">+30分延長</button>
+          <button class="btn sm" onclick="updateTimer({extend_min:60})">+60分延長</button>
+          <button class="btn sm warn" onclick="updateTimer({extend_min:'off'})">最大時間解除</button>
+          <span class="sub" style="margin-left:auto">無人停止(分):</span>
+          <input id="set-idle-min" type="number" min="0" max="240" value="15" style="width:72px">
+          <button class="btn sm primary" onclick="updateTimer({idle_stop_min:+document.getElementById('set-idle-min').value})">適用</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <h2>🛡️ 最近の自己修復・システムイベント <button class="btn sm" onclick="switchTab('healer')">詳細センターへ</button></h2>
+      <div id="ov-events" class="sub">読み込み中...</div>
+    </div>
+  </section>
+
+  <!-- TAB 2: MULTI-SERVER -->
+  <section id="tab-multi" class="tab">
+    <div class="card" style="margin-bottom:14px">
+      <h2>🖥️ 並列マルチサーバー稼働状況 (1台の VM で最大 4 サーバー並列稼働) <span id="ram-budget-badge" class="badge">RAM予算: --</span></h2>
+      <div class="bar"><i id="bar-heap-budget" style="width:0%"></i></div>
+      <div style="overflow-x:auto;margin-top:12px">
+        <table>
+          <thead><tr><th>スロット</th><th>状態</th><th>Java ポート</th><th>統合版 ポート</th><th>割当 RAM</th><th>人数</th><th>バージョン</th><th>操作</th></tr></thead>
+          <tbody id="multi-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>➕ 新しい並列サーバーを追加作成 (Slot 2〜4)</h2>
+      <div class="prop-grid">
+        <div class="prop-item"><label>サーバー ID (英小文字/数字)</label><input id="new-id" placeholder="例: creative / pvp / sub2"></div>
+        <div class="prop-item"><label>割当メモリ (GB)</label><input id="new-mem" type="number" min="2" max="16" value="6"></div>
+        <div class="prop-item"><label>エンジン</label><select id="new-engine"><option value="purpur">Purpur (最速)</option><option value="paper">Paper (標準)</option></select></div>
+        <div class="prop-item"><label>ゲームモード</label><select id="new-mode"><option value="survival">survival</option><option value="creative">creative</option><option value="adventure">adventure</option></select></div>
+        <div class="prop-item"><label>難易度</label><select id="new-diff"><option value="normal">normal</option><option value="peaceful">peaceful</option><option value="easy">easy</option><option value="hard">hard</option></select></div>
+        <div class="prop-item"><label>描画距離 (チャンク)</label><input id="new-vd" type="number" min="6" max="24" value="16"></div>
+        <div class="prop-item"><label>MOTD (表示名)</label><input id="new-motd" placeholder="例: Creative World"></div>
+        <div class="prop-item"><label>シード値 (空欄=ランダム)</label><input id="new-seed" placeholder=""></div>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn ok" onclick="createSlot()">🚀 並列サーバーを作成＆起動</button>
+        <span class="sub">※ 合計 JVM ヒープが物理 RAM の 75% を超えないよう自動保護されます</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: CONSOLE -->
+  <section id="tab-console" class="tab">
+    <div class="card">
+      <h2>
+        <span>💻 リアルタイムコンソール</span>
+        <span class="row">
+          <select id="con-slot" onchange="refreshLogs()"></select>
+          <button class="btn sm ok" onclick="slotAction(val('con-slot'),'start')">▶ 起動</button>
+          <button class="btn sm warn" onclick="slotAction(val('con-slot'),'restart')">🔄 再起動</button>
+          <button class="btn sm err" onclick="slotAction(val('con-slot'),'stop')">■ 停止</button>
+        </span>
+      </h2>
+      <div id="console-out" class="console-box">ログを読み込み中...</div>
+      <form class="row" style="margin-top:10px" onsubmit="event.preventDefault();sendCmd()">
+        <input id="con-input" class="mono" style="flex:1" placeholder="コマンドを入力 (例: say こんにちは / op Steve / spark tps / gamemode creative @a)">
+        <button class="btn primary" type="submit">送信</button>
+      </form>
+      <div class="row" style="margin-top:12px">
+        <button class="btn sm" onclick="quickCmd('time set day')">☀ 朝にする</button>
+        <button class="btn sm" onclick="quickCmd('weather clear')">🌤 晴れにする</button>
+        <button class="btn sm" onclick="quickCmd('save-all flush')">💾 強制保存</button>
+        <button class="btn sm" onclick="quickCmd('spark tps')">⚡ Spark TPS計測</button>
+        <button class="btn sm" onclick="slotAction(val('con-slot'),'pregen')">🗺️ Chunky 半径2000 事前生成</button>
+        <button class="btn sm warn" onclick="slotAction(val('con-slot'),'pregen_stop')">Chunky 停止</button>
+      </div>
+      <div class="row" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
+        <input id="op-name" placeholder="プレイヤー名 / 統合版ゲーマータグ" style="width:240px">
+        <button class="btn sm primary" onclick="grantOp(false)">☕ Java版 OP付与</button>
+        <button class="btn sm ok" onclick="grantOp(true)">📱 統合版/Switch OP付与 (.自動補完)</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 4: HEALER -->
+  <section id="tab-healer" class="tab">
+    <div class="card" style="margin-bottom:14px">
+      <h2>
+        <span>🛡️ 自律自己修復エンジン (10項目ライブ診断)</span>
+        <span class="row">
+          <button class="btn primary sm" onclick="runHealer(false)">🔍 診断のみ更新</button>
+          <button class="btn ok sm" onclick="runHealer(true)">🔧 今すぐ強制自己修復を実行</button>
+        </span>
+      </h2>
+      <div id="healer-cards" class="grid g2"></div>
+    </div>
+    <div class="grid g2">
+      <div class="card">
+        <h2>📜 自己修復・異常検知タイムライン</h2>
+        <div id="healer-events" style="max-height:380px;overflow-y:auto"></div>
+      </div>
+      <div class="card">
+        <h2>🧯 隔離プラグイン＆クラッシュレポート</h2>
+        <div id="healer-quarantine"></div>
+        <div id="healer-crashes" style="margin-top:12px"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 5: CONFIG -->
+  <section id="tab-config" class="tab">
+    <div class="card">
+      <h2>
+        <span>⚙️ 詳細設定エディタ (.bak 自動バックアップ付き)</span>
+        <span class="row">
+          <select id="cfg-slot" onchange="loadConfig()"></select>
+          <select id="cfg-file" onchange="loadConfig()">
+            <option value="server.properties">server.properties (GUI+生テキスト)</option>
+            <option value="geyser">GeyserMC config.yml</option>
+            <option value="mcxbox">MCXboxBroadcast config.yml</option>
+            <option value="paper">Paper paper-world-defaults.yml</option>
+            <option value="purpur">Purpur purpur.yml</option>
+            <option value="watchdog">自動停止 Watchdog 設定</option>
+          </select>
+        </span>
+      </h2>
+      <div id="cfg-gui" class="prop-grid" style="margin-bottom:14px"></div>
+      <textarea id="cfg-raw" class="mono" rows="16" style="width:100%;font-size:12px"></textarea>
+      <div class="row" style="margin-top:12px">
+        <button class="btn primary" onclick="saveConfig(false)">💾 保存する</button>
+        <button class="btn ok" onclick="saveConfig(true)">💾 保存して再起動</button>
+        <span class="sub">※ 保存前のファイルは自動で .bak に退避され、破損時は自己修復エンジンが自動復元します</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 6: SWITCH -->
+  <section id="tab-switch" class="tab">
+    <div class="grid g2">
+      <div class="card">
+        <h2>🎮 Switch / Switch 2 フレンド自動招待 (MCXboxBroadcast)</h2>
+        <div id="sw-status-box">読み込み中...</div>
+        <div id="sw-code-box" style="display:none;margin-top:12px" class="code-box">
+          <div class="sub">ブラウザで <a id="sw-url" href="https://www.microsoft.com/link" target="_blank" style="color:var(--accent)">https://www.microsoft.com/link</a> を開き、専用サブアカウントで以下を入力:</div>
+          <div id="sw-code" class="code-big">--------</div>
+        </div>
+        <div class="row" style="margin-top:14px">
+          <button class="btn ok" onclick="switchAction('install')">⚡ 導入 / 更新</button>
+          <button class="btn primary" onclick="switchAction('restart')">🔄 Xbox Live 再接続</button>
+          <button class="btn warn" onclick="switchAction('reauth')">🔑 別アカウントで再認証</button>
+          <button class="btn err sm" onclick="switchAction('disable')">無効化</button>
+        </div>
+      </div>
+      <div class="card">
+        <h2>💤 サーバー停止中でもフレンド欄常駐＆参加で自動起動</h2>
+        <p class="sub" style="line-height:1.8">
+          1. <b>フレンド追加→20秒以内に自動承認＆ワールド招待</b>：`friend-sync.update-interval: 20` / `auto-friend: true` / `initial-invite: true` を自動設定済み。<br>
+          2. <b>停止中も「プレイ中」表示＆参加で自動起動（Wake-on-Join）</b>：Cloud Shell で以下を実行すると、常時無料枠 <code>e2-micro</code> の 24時間常駐ゲートウェイ <code>mc-wake</code> を自動構築できます：
+        </p>
+        <pre class="mono" style="background:#060a14;padding:12px;border-radius:10px;border:1px solid var(--border);overflow-x:auto;font-size:12px">bash mc-gce.sh setup-wake</pre>
+        <p class="sub">
+          ※ 無料トライアル上限 (8 vCPU) のため、Wake ゲートウェイ併用時は東京メイン機を <code>c4d-standard-4</code> (4 vCPU / 同じ 4.1 GHz Zen 5 最速クロック) に自動調整できます（合計 6 vCPU ≤ 8 vCPU）。
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 7: BACKUPS & PLUGINS -->
+  <section id="tab-backups" class="tab">
+    <div class="grid g2">
+      <div class="card">
+        <h2>
+          <span>💾 ワールドバックアップ</span>
+          <span class="row">
+            <select id="bak-slot" onchange="loadBackupsAndPlugins()"></select>
+            <button class="btn ok sm" onclick="createBackup()">＋ 今すぐバックアップ</button>
+          </span>
+        </h2>
+        <table>
+          <thead><tr><th>ファイル名</th><th>サイズ</th><th>作成日時</th><th>操作</th></tr></thead>
+          <tbody id="bak-tbody"></tbody>
+        </table>
+      </div>
+      <div class="card">
+        <h2>
+          <span>🧩 プラグイン管理</span>
+          <button class="btn primary sm" onclick="slotAction(val('bak-slot'),'update')">⬆ 本体＆全プラグイン最新化</button>
+        </h2>
+        <table>
+          <thead><tr><th>プラグイン</th><th>サイズ</th><th>状態</th><th>操作</th></tr></thead>
+          <tbody id="plg-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="toast" class="toast"></div>
+
+<script>
+const cpuHistory = [];
+let lastOverview = null;
+const val = id => document.getElementById(id).value;
+const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+
+function toast(msg, isErr=false){
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.style.borderColor = isErr ? '#ef4444' : '#38bdf8';
+  el.style.display = 'block';
+  clearTimeout(window._tt);
+  window._tt = setTimeout(()=> el.style.display='none', 4200);
+}
+
+async function api(path, opts={}){
+  const res = await fetch(path, {
+    credentials: 'same-origin',
+    headers: {'Content-Type':'application/json', ...(opts.headers||{})},
+    ...opts,
+  });
+  const data = await res.json().catch(()=>({error:'JSON parse error'}));
+  if(!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+function switchTab(name){
+  document.querySelectorAll('.nav button').forEach(b=> b.classList.toggle('active', b.dataset.tab===name));
+  document.querySelectorAll('.tab').forEach(t=> t.classList.toggle('active', t.id==='tab-'+name));
+  if(name==='console') refreshLogs();
+  if(name==='healer') refreshHealer();
+  if(name==='config') loadConfig();
+  if(name==='backups') loadBackupsAndPlugins();
+}
+document.querySelectorAll('.nav button').forEach(b=> b.onclick = ()=> switchTab(b.dataset.tab));
+
+function copyEl(id){
+  navigator.clipboard?.writeText(document.getElementById(id).textContent).then(()=>toast('クリップボードにコピーしました'));
+}
+
+function drawSpark(svgId, arr){
+  const svg = document.getElementById(svgId);
+  if(!svg || arr.length<2) return;
+  const pts = arr.map((v,i)=> `${(i/(arr.length-1))*200},${44 - Math.min(100,Math.max(0,v))*0.4}`).join(' ');
+  svg.innerHTML = `<polyline fill="none" stroke="#38bdf8" stroke-width="2" points="${pts}" />`;
+}
+
+function syncSlotSelectors(slots){
+  ['con-slot','cfg-slot','bak-slot'].forEach(id=>{
+    const sel = document.getElementById(id);
+    const cur = sel.value || 'main';
+    const html = slots.map(s=> `<option value="${esc(s.id)}">${esc(s.id)} (:${s.java_port})</option>`).join('');
+    if(sel.innerHTML !== html){ sel.innerHTML = html; sel.value = slots.some(s=>s.id===cur) ? cur : 'main'; }
+  });
+}
+
+async function refreshOverview(){
+  try{
+    const d = await api('./api/overview');
+    lastOverview = d;
+    syncSlotSelectors(d.slots);
+    const hw = d.hardware;
+    const extIp = hw.external_ip || '取得不可';
+    document.getElementById('top-ip').textContent = `IP: ${extIp}`;
+
+    const th = document.getElementById('top-health');
+    th.className = 'badge ' + (d.healer_summary.all_ok ? 'ok' : 'warn');
+    th.textContent = d.healer_summary.all_ok ? '● 全系統 正常稼働' : '▲ 要確認 / 自己修復待機';
+
+    const act = d.activity;
+    const idleTxt = act.idle_stop_min > 0 ? `無人停止まで: ${act.idle_rem_min}分` : '無人停止: OFF';
+    document.getElementById('top-idle').textContent = idleTxt;
+    document.getElementById('timer-idle-big').textContent = act.idle_stop_min > 0 ? `残り ${act.idle_rem_min} 分` : '無効';
+    document.getElementById('timer-idle-sub').textContent = `現在アイドル ${act.idle_minutes}分 / 上限 ${act.idle_stop_min}分`;
+    document.getElementById('timer-hard-big').textContent = act.hard_rem_sec >= 0 ? `残り ${Math.ceil(act.hard_rem_sec/60)} 分` : '無制限';
+
+    // CPU
+    cpuHistory.push(d.cpu_percent); if(cpuHistory.length>30) cpuHistory.shift();
+    document.getElementById('ov-cpu').textContent = `${d.cpu_percent}%`;
+    document.getElementById('ov-vcpu').textContent = `${hw.vcpus} vCPU (${hw.machine_type})`;
+    document.getElementById('ov-cpu-model').textContent = hw.cpu_model;
+    drawSpark('spark-cpu', cpuHistory);
+
+    // RAM
+    const m = d.memory;
+    document.getElementById('ov-ram').textContent = `${(m.used_mb/1024).toFixed(1)} / ${(m.total_mb/1024).toFixed(1)} GB`;
+    document.getElementById('ov-ram-pct').textContent = `${m.used_percent}%`;
+    document.getElementById('bar-ram').style.width = `${m.used_percent}%`;
+    document.getElementById('ov-ram-cache').textContent = `OS ページキャッシュ: ${(m.cached_mb/1024).toFixed(1)} GB`;
+
+    // Disk
+    const dk = d.disk;
+    document.getElementById('ov-disk').textContent = `${dk.used_gb} / ${dk.total_gb} GB`;
+    document.getElementById('ov-disk-pct').textContent = `${dk.used_percent}%`;
+    document.getElementById('bar-disk').style.width = `${dk.used_percent}%`;
+    document.getElementById('bar-disk-wrap').className = 'bar' + (dk.used_percent >= 80 ? ' warn' : '');
+    document.getElementById('ov-disk-free').textContent = `空き容量: ${dk.free_gb} GB`;
+
+    // Players & Cost
+    const totOnline = d.slots.reduce((a,s)=>a+s.online,0);
+    const totMax = d.slots.reduce((a,s)=>a+s.max_players,0);
+    const mainSlp = d.slots[0]?.slp;
+    document.getElementById('ov-players').textContent = `${totOnline} / ${totMax}`;
+    document.getElementById('ov-latency').textContent = `SLP応答: ${mainSlp ? mainSlp.latency_ms+'ms' : '停止/起動中'} | 稼働: ${Math.floor(act.uptime_sec/60)}分`;
+    document.getElementById('ov-cost').textContent = `今回消費目安: $${d.cost.session_usd.toFixed(3)} (約${d.cost.session_jpy}円) | 時給 $${d.cost.hourly_usd}`;
+
+    // Connection
+    document.getElementById('conn-java').textContent = `${extIp}:25565`;
+    document.getElementById('conn-bedrock').textContent = `${extIp} (ポート 19132)`;
+    const sw = d.switch;
+    document.getElementById('conn-switch').innerHTML = sw.state==='online'
+      ? `<span class="badge ok">🟢 配信中 (${esc(sw.gamertag || 'Bot')})</span>`
+      : sw.state==='awaiting_auth' ? `<span class="badge warn">🟡 認証コード待ち: ${esc(sw.device_code)}</span>`
+      : sw.installed ? `<span class="badge warn">🟡 起動/接続中</span>`
+      : `<span class="badge">未導入</span>`;
+
+    document.getElementById('hw-avx').textContent = hw.avx512 ? '✅ AVX-512 SIMD' : 'AVX2';
+    document.getElementById('hw-thp').textContent = `THP: ${hw.thp.includes('[madvise]') ? 'madvise' : hw.thp}`;
+    document.getElementById('hw-bbr').textContent = `TCP: ${hw.tcp_cc}`;
+    document.getElementById('hw-java').textContent = hw.java_version.slice(0,32);
+
+    // Overview Events
+    const evs = d.healer_summary.recent_events;
+    document.getElementById('ov-events').innerHTML = evs.length
+      ? evs.slice(0,6).map(e=> `<div style="padding:5px 0;border-bottom:1px solid var(--border)"><span class="badge ${e.severity==='healed'?'ok':e.severity==='error'?'err':e.severity==='warn'?'warn':''}">${esc(e.severity)}</span> <span class="mono sub">${esc(e.iso.slice(11,19))}</span> [${esc(e.slot)}] ${esc(e.message)}</div>`).join('')
+      : '<div class="sub">異常・修復イベントはまだありません（完全安定稼働中）</div>';
+
+    // Multi-server table
+    const hb = d.heap_budget;
+    const pct = Math.min(100, Math.round(hb.running_mb / Math.max(1, hb.safe_max_mb) * 100));
+    document.getElementById('ram-budget-badge').textContent = `稼働ヒープ ${hb.running_mb}MB / 安全上限 ${hb.safe_max_mb}MB (${d.slots.length}/${hb.max_slots}スロット)`;
+    document.getElementById('bar-heap-budget').style.width = pct + '%';
+    document.getElementById('multi-tbody').innerHTML = d.slots.map(s=>{
+      const st = s.service_state==='active' && s.slp ? '<span class="badge ok">🟢 稼働中</span>'
+        : s.service_state==='active' ? '<span class="badge warn">🟡 起動中</span>'
+        : '<span class="badge">⚪ 停止中</span>';
+      return `<tr>
+        <td><b>${esc(s.id)}</b>${s.primary?' <span class="sub">(Main)</span>':''}</td>
+        <td>${st}</td>
+        <td class="mono">${esc(extIp)}:${s.java_port}</td>
+        <td class="mono">${s.bedrock_port}</td>
+        <td class="mono">${s.heap_mb} MB</td>
+        <td>${s.online} / ${s.max_players}</td>
+        <td class="sub">${esc(s.version)}</td>
+        <td class="row">
+          <button class="btn sm ok" onclick="slotAction('${esc(s.id)}','start')">起動</button>
+          <button class="btn sm warn" onclick="slotAction('${esc(s.id)}','restart')">再起動</button>
+          <button class="btn sm" onclick="slotAction('${esc(s.id)}','stop')">停止</button>
+          <button class="btn sm primary" onclick="slotAction('${esc(s.id)}','repair')">修復</button>
+          ${s.primary ? '' : `<button class="btn sm err" onclick="deleteSlot('${esc(s.id)}')">削除</button>`}
+        </td>
+      </tr>`;
+    }).join('');
+
+    // Switch tab live sync
+    document.getElementById('sw-status-box').innerHTML = `
+      <p>状態: <b>${esc(sw.state)}</b> | バージョン: <span class="mono">${esc(sw.version||'未導入')}</span></p>
+      <p>Bot ゲーマータグ: <b class="mono" style="color:var(--accent)">${esc(sw.gamertag||'(認証後に表示)')}</b> | 認証キャッシュ: ${sw.cached?'✅ 保存済み':'未保存'}</p>
+    `;
+    const cbox = document.getElementById('sw-code-box');
+    if(sw.state==='awaiting_auth' && sw.device_code){
+      cbox.style.display = 'block';
+      document.getElementById('sw-url').href = sw.device_url;
+      document.getElementById('sw-url').textContent = sw.device_url;
+      document.getElementById('sw-code').textContent = sw.device_code;
+    } else {
+      cbox.style.display = 'none';
+    }
+  }catch(e){
+    console.error(e);
+  }
+}
+
+async function refreshLogs(){
+  try{
+    const slot = val('con-slot') || 'main';
+    const d = await api(`./api/logs?slot=${encodeURIComponent(slot)}&lines=220`);
+    const box = document.getElementById('console-out');
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+    box.innerHTML = d.lines.map(ln=>{
+      const cls = /ERROR|FATAL|Exception/i.test(ln) ? 'log-err' : /WARN/i.test(ln) ? 'log-warn' : /Done \(|Successfully|Creation of Xbox/i.test(ln) ? 'log-ok' : 'log-dim';
+      return `<div class="${cls}">${esc(ln)}</div>`;
+    }).join('');
+    if(atBottom) box.scrollTop = box.scrollHeight;
+  }catch(e){}
+}
+
+async function sendCmd(){
+  const inp = document.getElementById('con-input');
+  const cmd = inp.value.trim(); if(!cmd) return;
+  try{
+    const r = await api('./api/console', {method:'POST', body:JSON.stringify({slot:val('con-slot')||'main', command:cmd})});
+    inp.value = ''; toast(r.message); setTimeout(refreshLogs, 600);
+  }catch(e){ toast(e.message, true); }
+}
+async function quickCmd(cmd){
+  try{ const r = await api('./api/console', {method:'POST', body:JSON.stringify({slot:val('con-slot')||'main', command:cmd})}); toast(r.message); setTimeout(refreshLogs, 800); }
+  catch(e){ toast(e.message, true); }
+}
+function grantOp(isBedrock){
+  let n = val('op-name').trim(); if(!n) return toast('プレイヤー名を入力してください', true);
+  if(isBedrock && !n.startsWith('.')) n = '.' + n;
+  quickCmd('op ' + n);
+}
+
+async function slotAction(slot, action){
+  try{
+    const r = await api('./api/slot/action', {method:'POST', body:JSON.stringify({slot, action})});
+    toast(r.message); refreshOverview();
+  }catch(e){ toast(e.message, true); }
+}
+
+async function createSlot(){
+  try{
+    const payload = {
+      id: val('new-id').trim(), memory_gb: +val('new-mem'), engine: val('new-engine'),
+      gamemode: val('new-mode'), difficulty: val('new-diff'), view_distance: +val('new-vd'),
+      motd: val('new-motd'), seed: val('new-seed'), auto_start: true
+    };
+    const r = await api('./api/slot/create', {method:'POST', body:JSON.stringify(payload)});
+    toast(r.message); document.getElementById('new-id').value=''; refreshOverview();
+  }catch(e){ toast(e.message, true); }
+}
+
+async function deleteSlot(slot){
+  if(!confirm(`並列サーバー "${slot}" とそのワールドデータを完全削除しますか？`)) return;
+  try{ const r = await api('./api/slot/delete', {method:'POST', body:JSON.stringify({slot})}); toast(r.message); refreshOverview(); }
+  catch(e){ toast(e.message, true); }
+}
+
+async function refreshHealer(){
+  try{
+    const d = await api('./api/healer');
+    document.getElementById('healer-cards').innerHTML = d.reports.map(r=>`
+      <div style="background:#0b1122;border:1px solid var(--border);border-radius:12px;padding:12px">
+        <div class="row" style="justify-content:space-between;margin-bottom:8px">
+          <b>スロット: ${esc(r.slot)}</b>
+          <span class="badge ${r.overall_ok?'ok':'warn'}">${r.overall_ok?'✅ 健全':'⚠️ 異常/修復待ち'}</span>
+        </div>
+        <div class="sub" style="margin-bottom:8px">最終診断: ${esc(r.last_diagnosis)} | 直近15分修復: ${r.recent_repairs}回</div>
+        <table>${r.checks.map(c=>`<tr><td>${c.ok?'🟢':'🔴'} ${esc(c.label)}</td><td class="sub mono">${esc(c.detail)}</td></tr>`).join('')}</table>
+      </div>
+    `).join('');
+    document.getElementById('healer-events').innerHTML = d.events.length
+      ? d.events.map(e=>`<div style="padding:6px 0;border-bottom:1px solid var(--border);font-size:12px"><span class="badge ${e.severity==='healed'?'ok':e.severity==='error'?'err':e.severity==='warn'?'warn':''}">${esc(e.severity)}</span> <span class="mono sub">${esc(e.iso)}</span> [${esc(e.slot)}] ${esc(e.message)}</div>`).join('')
+      : '<div class="sub">履歴なし</div>';
+
+    const qHtml = d.reports.flatMap(r=> r.quarantined_plugins.map(f=>`<div class="row" style="justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)"><span class="mono">[${esc(r.slot)}] ${esc(f)}</span><button class="btn sm ok" onclick="unquarantine('${esc(r.slot)}','${esc(f)}')">復元</button></div>`)).join('');
+    document.getElementById('healer-quarantine').innerHTML = '<h3>隔離済みプラグイン</h3>' + (qHtml || '<div class="sub">隔離されたプラグインはありません</div>');
+
+    const cHtml = Object.entries(d.crashes).flatMap(([slot,list])=> list.map(c=>`<details style="margin-top:8px"><summary class="mono" style="cursor:pointer">[${esc(slot)}] ${esc(c.name)}</summary><pre class="console-box" style="height:180px">${esc(c.preview)}</pre></details>`)).join('');
+    document.getElementById('healer-crashes').innerHTML = '<h3>最新クラッシュレポート</h3>' + (cHtml || '<div class="sub">クラッシュレポートなし</div>');
+  }catch(e){ toast(e.message, true); }
+}
+
+async function runHealer(force){
+  try{
+    if(!force){ await refreshHealer(); toast('診断レポートを更新しました'); return; }
+    const r = await api('./api/healer/run', {method:'POST', body:JSON.stringify({force:true})});
+    toast(r.message); refreshHealer(); refreshOverview();
+  }catch(e){ toast(e.message, true); }
+}
+async function unquarantine(slot, filename){
+  try{ const r = await api('./api/healer/unquarantine', {method:'POST', body:JSON.stringify({slot, filename})}); toast(r.message); refreshHealer(); }
+  catch(e){ toast(e.message, true); }
+}
+
+let currentCfgType = 'yaml';
+async function loadConfig(){
+  try{
+    const slot = val('cfg-slot') || 'main';
+    const file = val('cfg-file');
+    const d = await api(`./api/config?slot=${encodeURIComponent(slot)}&file=${encodeURIComponent(file)}`);
+    currentCfgType = d.type;
+    document.getElementById('cfg-raw').value = d.raw;
+    const gui = document.getElementById('cfg-gui');
+    if(d.type==='properties'){
+      const keys = [
+        ['motd','サーバー表示名 (MOTD)','text'],['difficulty','難易度','select:peaceful,easy,normal,hard'],
+        ['gamemode','ゲームモード','select:survival,creative,adventure,spectator'],
+        ['max-players','最大人数','number'],['view-distance','描画距離 (チャンク)','number'],
+        ['simulation-distance','シミュレーション距離','number'],['pvp','PvP','select:true,false'],
+        ['white-list','ホワイトリスト','select:true,false'],['allow-flight','飛行許可','select:true,false'],
+        ['spawn-protection','スポーン保護範囲','number'],['level-seed','ワールドシード','text']
+      ];
+      gui.innerHTML = keys.map(([k,lbl,tp])=>{
+        const cur = d.properties[k] ?? '';
+        if(tp.startsWith('select:')){
+          const opts = tp.slice(7).split(',').map(o=>`<option value="${o}" ${cur===o?'selected':''}>${o}</option>`).join('');
+          return `<div class="prop-item"><label>${lbl} (${k})</label><select data-prop="${k}">${opts}</select></div>`;
+        }
+        return `<div class="prop-item"><label>${lbl} (${k})</label><input type="${tp}" data-prop="${k}" value="${esc(cur)}"></div>`;
+      }).join('');
+    } else if(d.type==='env'){
+      gui.innerHTML = Object.entries(d.properties).map(([k,v])=>`<div class="prop-item"><label>${esc(k)}</label><input data-prop="${esc(k)}" value="${esc(v)}"></div>`).join('');
+    } else {
+      gui.innerHTML = '<div class="sub">YAML 設定は下のテキストエディタで直接編集できます。</div>';
+    }
+  }catch(e){ toast(e.message, true); }
+}
+
+async function saveConfig(restart){
+  try{
+    const slot = val('cfg-slot') || 'main';
+    const file = val('cfg-file');
+    const payload = {slot, file, restart};
+    const propEls = document.querySelectorAll('#cfg-gui [data-prop]');
+    if((currentCfgType==='properties' || currentCfgType==='env') && propEls.length){
+      payload.properties = {};
+      propEls.forEach(el=> payload.properties[el.dataset.prop] = el.value);
+    } else {
+      payload.raw = val('cfg-raw');
+    }
+    const r = await api('./api/config', {method:'POST', body:JSON.stringify(payload)});
+    toast(r.message); loadConfig();
+  }catch(e){ toast(e.message, true); }
+}
+
+async function switchAction(action){
+  try{ const r = await api('./api/switch/action', {method:'POST', body:JSON.stringify({action})}); toast(r.message); setTimeout(refreshOverview, 2500); }
+  catch(e){ toast(e.message, true); }
+}
+
+async function loadBackupsAndPlugins(){
+  const slot = val('bak-slot') || 'main';
+  try{
+    const [b, p] = await Promise.all([
+      api(`./api/backups?slot=${encodeURIComponent(slot)}`),
+      api(`./api/plugins?slot=${encodeURIComponent(slot)}`)
+    ]);
+    document.getElementById('bak-tbody').innerHTML = b.backups.length ? b.backups.map(x=>`<tr>
+      <td class="mono">${esc(x.name)}</td><td>${x.size_mb} MB</td><td class="sub">${esc(x.iso)}</td>
+      <td class="row">
+        <a class="btn sm primary" href="./api/backups/download?slot=${encodeURIComponent(slot)}&name=${encodeURIComponent(x.name)}">DL</a>
+        <button class="btn sm warn" onclick="restoreBackup('${esc(x.name)}')">復元</button>
+        <button class="btn sm err" onclick="deleteBackup('${esc(x.name)}')">削除</button>
+      </td></tr>`).join('') : '<tr><td colspan="4" class="sub">バックアップはまだありません</td></tr>';
+
+    document.getElementById('plg-tbody').innerHTML = p.plugins.map(x=>`<tr>
+      <td class="mono">${esc(x.name)}</td><td>${x.size_kb} KB</td>
+      <td><span class="badge ${x.enabled && x.ok ? 'ok' : x.enabled ? 'err' : ''}">${x.enabled ? (x.ok ? '有効' : '破損') : '無効'}</span></td>
+      <td>${x.protected ? '<span class="sub">必須</span>' : `<button class="btn sm" onclick="togglePlugin('${esc(x.name)}')">${x.enabled?'無効化':'有効化'}</button>`}</td>
+    </tr>`).join('');
+  }catch(e){ toast(e.message, true); }
+}
+
+async function createBackup(){
+  try{ const r = await api('./api/backups/create', {method:'POST', body:JSON.stringify({slot:val('bak-slot')||'main'})}); toast(r.message); loadBackupsAndPlugins(); }
+  catch(e){ toast(e.message, true); }
+}
+async function restoreBackup(name){
+  if(!confirm(`バックアップ ${name} からワールドを復元しますか？（現在のワールドも事前バックアップされます）`)) return;
+  try{ const r = await api('./api/backups/restore', {method:'POST', body:JSON.stringify({slot:val('bak-slot')||'main', name})}); toast(r.message); loadBackupsAndPlugins(); }
+  catch(e){ toast(e.message, true); }
+}
+async function deleteBackup(name){
+  if(!confirm(`バックアップ ${name} を削除しますか？`)) return;
+  try{ const r = await api('./api/backups/delete', {method:'POST', body:JSON.stringify({slot:val('bak-slot')||'main', name})}); toast(r.message); loadBackupsAndPlugins(); }
+  catch(e){ toast(e.message, true); }
+}
+async function togglePlugin(name){
+  try{ const r = await api('./api/plugins/toggle', {method:'POST', body:JSON.stringify({slot:val('bak-slot')||'main', name})}); toast(r.message); loadBackupsAndPlugins(); }
+  catch(e){ toast(e.message, true); }
+}
+
+async function updateTimer(payload){
+  try{ const r = await api('./api/timer', {method:'POST', body:JSON.stringify(payload)}); toast(r.message); refreshOverview(); }
+  catch(e){ toast(e.message, true); }
+}
+async function poweroffNow(){
+  if(!confirm('全ワールドを保存して GCE VM の電源を停止しますか？（CPU/RAM 課金ストップ）')) return;
+  await updateTimer({poweroff_now:true});
+}
+
+refreshOverview();
+setInterval(refreshOverview, 3000);
+setInterval(()=>{ if(document.getElementById('tab-console').classList.contains('active')) refreshLogs(); }, 2500);
+</script>
+</body>
+</html>

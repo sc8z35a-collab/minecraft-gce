@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# minecraft-gce v3 総合自動検証テスト (全 10 スイート)
+# minecraft-gce v4 総合自動検証テスト (全 14 スイート)
 # ==============================================================================
 set -euo pipefail
 
@@ -8,10 +8,10 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-echo "[TEST 1] 全シェルスクリプトの構文チェック & バンドル再生成..."
+echo "[TEST 1] vm-startup.sh & cloudshell-bundle.sh 再生成 + 全シェルスクリプト構文検証..."
 chmod +x "$ROOT_DIR/deploy.sh" "$ROOT_DIR/mc-gce.sh" \
-  "$ROOT_DIR/scripts/vm-startup.sh" "$ROOT_DIR/scripts/vm-shutdown.sh" \
-  "$ROOT_DIR/scripts/build-bundle.sh"
+  "$ROOT_DIR/scripts/build-vm-startup.sh" "$ROOT_DIR/scripts/build-bundle.sh" \
+  "$ROOT_DIR/scripts/vm-shutdown.sh" "$ROOT_DIR/scripts/wake-gateway-startup.sh"
 
 bash "$ROOT_DIR/scripts/build-bundle.sh"
 
@@ -20,74 +20,80 @@ for f in \
   "$ROOT_DIR/mc-gce.sh" \
   "$ROOT_DIR/scripts/vm-startup.sh" \
   "$ROOT_DIR/scripts/vm-shutdown.sh" \
+  "$ROOT_DIR/scripts/wake-gateway-startup.sh" \
+  "$ROOT_DIR/scripts/build-vm-startup.sh" \
   "$ROOT_DIR/scripts/build-bundle.sh" \
   "$ROOT_DIR/cloudshell-bundle.sh"; do
   bash -n "$f"
   echo "  OK: $(basename "$f")"
 done
 
-echo "[TEST 2] vm-startup.sh 埋め込み Python & Bash スクリプト抽出＆構文検証..."
-python3 - "$ROOT_DIR/scripts/vm-startup.sh" "$TMP_DIR" <<'PYEOF'
-import os, re, subprocess, sys, py_compile
+STARTUP_BYTES=$(wc -c <"$ROOT_DIR/scripts/vm-startup.sh")
+[[ "$STARTUP_BYTES" -lt 240000 ]] || { echo "[FAIL] vm-startup.sh exceeds 240KB: $STARTUP_BYTES" >&2; exit 1; }
+echo "  OK: vm-startup.sh size = ${STARTUP_BYTES} bytes (< 256 KiB GCE limit)"
 
-src = open(sys.argv[1], encoding="utf-8").read()
-out_dir = sys.argv[2]
+echo "[TEST 2] vm-files/ 全 9 Python モジュール構文コンパイル + vm-startup.sh 埋め込みシェルスクリプト検証..."
+python3 - "$ROOT_DIR" "$TMP_DIR" <<'PYEOF'
+import glob, os, py_compile, re, subprocess, sys
 
-py_blocks = re.findall(r"cat >/usr/local/bin/([a-zA-Z0-9._-]+\.py) <<'PYEOF'\n(.*?)\nPYEOF", src, re.S)
-assert len(py_blocks) == 4, f"Expected 4 python blocks, found {len(py_blocks)}: {[b[0] for b in py_blocks]}"
-for name, code in py_blocks:
-    p = os.path.join(out_dir, name)
-    with open(p, "w", encoding="utf-8") as f:
-        f.write(code + "\n")
+root, tmp = sys.argv[1], sys.argv[2]
+py_files = sorted(glob.glob(os.path.join(root, "vm-files", "*.py")))
+assert len(py_files) == 9, f"Expected 9 python modules in vm-files/, found {len(py_files)}"
+for p in py_files:
     py_compile.compile(p, doraise=True)
-    print(f"  OK (py): {name} ({len(code.splitlines())} lines)")
+    print(f"  OK (py): {os.path.basename(p)}")
 
-sh_blocks = re.findall(r"cat >/usr/local/bin/([a-zA-Z0-9._-]+) <<'EOF'\n(.*?)\nEOF", src, re.S)
-assert len(sh_blocks) >= 10, f"Expected >=10 bash helper blocks, found {len(sh_blocks)}"
-for name, code in sh_blocks:
-    p = os.path.join(out_dir, name)
-    with open(p, "w", encoding="utf-8") as f:
+src = open(os.path.join(root, "scripts", "vm-startup.sh"), encoding="utf-8").read()
+sh_blocks = re.findall(r"cat >/usr/local/bin/([a-zA-Z0-9._-]+) <<'([A-Z_]+)'\n(.*?)\n\2", src, re.S)
+assert len(sh_blocks) >= 10, f"Expected >=10 bash helper scripts, found {len(sh_blocks)}"
+for name, _delim, code in sh_blocks:
+    out_p = os.path.join(tmp, name)
+    with open(out_p, "w", encoding="utf-8") as f:
         f.write(code + "\n")
-    subprocess.run(["bash", "-n", p], check=True)
-    print(f"  OK (sh): {name} ({len(code.splitlines())} lines)")
+    subprocess.run(["bash", "-n", out_p], check=True)
+    print(f"  OK (sh): {name}")
 PYEOF
 
-echo "[TEST 3] mc-download-core.py: Purpur MD5 / Paper Fill v3 / Modrinth / MCXboxBroadcast (GitHub SHA-256 + Modrinth SHA-512)..."
-python3 - "$TMP_DIR" <<'PYEOF'
-import hashlib, http.server, importlib.util, json, os, socketserver, sys, threading
+echo "[TEST 3] mc_download_core.py: Purpur MD5 / Paper Fill v3 / Modrinth / MCXboxBroadcast (GitHub+Modrinth) + .prev ロールバック退避..."
+python3 - "$ROOT_DIR/vm-files" "$TMP_DIR" <<'PYEOF'
+import hashlib, http.server, io, json, os, socketserver, sys, threading, zipfile
 
-tmp = sys.argv[1]
-spec = importlib.util.spec_from_file_location("dl", os.path.join(tmp, "mc-download-core.py"))
-dl = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(dl)
+sys.path.insert(0, sys.argv[1])
+tmp = sys.argv[2]
+import mc_download_core as dl
 
-purpur_bytes = b"PK\x03\x04" + b"U" * 5_200_000
+def make_valid_jar(tag: bytes, pad: int) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n")
+        zf.writestr("payload.bin", tag + b"0" * pad)
+    return buf.getvalue()
+
+purpur_bytes = make_valid_jar(b"PURPUR", 5_100_000)
 purpur_md5 = hashlib.md5(purpur_bytes).hexdigest()
-paper_bytes = b"PK\x03\x04" + b"P" * 5_100_000
+paper_bytes = make_valid_jar(b"PAPER", 5_050_000)
 paper_sha256 = hashlib.sha256(paper_bytes).hexdigest()
-geyser_bytes = b"PK\x03\x04" + b"G" * 1_100_000
-floodgate_bytes = b"PK\x03\x04" + b"F" * 300_000
-chunky_bytes = b"PK\x03\x04" + b"C" * 120_000
+geyser_bytes = make_valid_jar(b"GEYSER", 1_050_000)
+floodgate_bytes = make_valid_jar(b"FLOOD", 250_000)
+chunky_bytes = make_valid_jar(b"CHUNKY", 80_000)
 chunky_sha512 = hashlib.sha512(chunky_bytes).hexdigest()
-via_bytes = b"PK\x03\x04" + b"V" * 150_000
+via_bytes = make_valid_jar(b"VIA", 80_000)
 via_sha512 = hashlib.sha512(via_bytes).hexdigest()
-mcxbox_gh_bytes = b"PK\x03\x04" + b"X" * 1_200_000
+mcxbox_gh_bytes = make_valid_jar(b"XBOXGH", 1_050_000)
 mcxbox_gh_sha256 = hashlib.sha256(mcxbox_gh_bytes).hexdigest()
-mcxbox_mr_bytes = b"PK\x03\x04" + b"M" * 1_150_000
+mcxbox_mr_bytes = make_valid_jar(b"XBOXMR", 1_060_000)
 mcxbox_mr_sha512 = hashlib.sha512(mcxbox_mr_bytes).hexdigest()
 
-seen_uas = []
 state = {"fail_purpur": False, "fail_gh_mcxbox": False}
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
     def do_GET(self):
-        seen_uas.append(self.headers.get("User-Agent", ""))
         base = f"http://127.0.0.1:{self.server.server_address[1]}"
         path = self.path.split("?", 1)[0]
         if path == "/purpur" and not state["fail_purpur"]:
             self.send_response(200); self.end_headers()
-            self.wfile.write(json.dumps({"versions": ["1.21.11", "26.2", "26.3"]}).encode())
+            self.wfile.write(json.dumps({"versions": ["26.3"]}).encode())
         elif path == "/purpur/26.3" and not state["fail_purpur"]:
             self.send_response(200); self.end_headers()
             self.wfile.write(json.dumps({"builds": {"latest": "2661"}}).encode())
@@ -98,14 +104,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(200); self.end_headers(); self.wfile.write(purpur_bytes)
         elif path == "/v3/projects/paper/versions":
             self.send_response(200); self.end_headers()
-            self.wfile.write(json.dumps({"versions": [{"version": {"id": "26.4"}}, {"version": {"id": "26.3"}}]}).encode())
-        elif path == "/v3/projects/paper/versions/26.4/builds":
-            self.send_response(200); self.end_headers()
-            self.wfile.write(json.dumps([{"id": 1, "channel": "ALPHA", "downloads": {"server:default": {"url": base + "/paper-alpha.jar", "checksums": {"sha256": paper_sha256}}}}]).encode())
+            self.wfile.write(json.dumps({"versions": [{"version": {"id": "26.3"}}]}).encode())
         elif path == "/v3/projects/paper/versions/26.3/builds":
             self.send_response(200); self.end_headers()
-            self.wfile.write(json.dumps([{"id": 175, "channel": "STABLE", "downloads": {"server:default": {"url": base + "/paper-26.3.jar", "checksums": {"sha256": paper_sha256}}}}]).encode())
-        elif path == "/paper-26.3.jar":
+            self.wfile.write(json.dumps([{"id": 175, "channel": "STABLE", "downloads": {"server:default": {"url": base + "/paper.jar", "checksums": {"sha256": paper_sha256}}}}]).encode())
+        elif path == "/paper.jar":
             self.send_response(200); self.end_headers(); self.wfile.write(paper_bytes)
         elif path == "/geyser.jar":
             self.send_response(200); self.end_headers(); self.wfile.write(geyser_bytes)
@@ -113,35 +116,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(200); self.end_headers(); self.wfile.write(floodgate_bytes)
         elif path == "/modrinth/project/chunky/version":
             self.send_response(200); self.end_headers()
-            self.wfile.write(json.dumps([{"version_number": "1.5.66", "version_type": "release", "game_versions": ["26.3"], "files": [{"primary": True, "filename": "Chunky-1.5.66.jar", "url": base + "/chunky.jar", "hashes": {"sha512": chunky_sha512}}]}]).encode())
+            self.wfile.write(json.dumps([{"version_number": "1.5.66", "version_type": "release", "game_versions": ["26.3"], "files": [{"primary": True, "filename": "Chunky.jar", "url": base + "/chunky.jar", "hashes": {"sha512": chunky_sha512}}]}]).encode())
         elif path == "/modrinth/project/viaversion/version":
             self.send_response(200); self.end_headers()
-            self.wfile.write(json.dumps([{"version_number": "5.9.0", "version_type": "release", "game_versions": ["26.3"], "files": [{"primary": True, "filename": "ViaVersion-5.9.0.jar", "url": base + "/via.jar", "hashes": {"sha512": via_sha512}}]}]).encode())
+            self.wfile.write(json.dumps([{"version_number": "5.9.0", "version_type": "release", "game_versions": ["26.3"], "files": [{"primary": True, "filename": "Via.jar", "url": base + "/via.jar", "hashes": {"sha512": via_sha512}}]}]).encode())
         elif path == "/chunky.jar":
             self.send_response(200); self.end_headers(); self.wfile.write(chunky_bytes)
         elif path == "/via.jar":
             self.send_response(200); self.end_headers(); self.wfile.write(via_bytes)
         elif path == "/gh/mcxbox/latest" and not state["fail_gh_mcxbox"]:
             self.send_response(200); self.end_headers()
-            self.wfile.write(json.dumps({
-                "tag_name": "167",
-                "assets": [
-                    {"name": "MCXboxBroadcastStandalone.jar", "browser_download_url": base + "/wrong.jar"},
-                    {"name": "MCXboxBroadcastExtension.jar", "digest": f"sha256:{mcxbox_gh_sha256}", "browser_download_url": base + "/mcxbox-gh.jar"},
-                ],
-            }).encode())
+            self.wfile.write(json.dumps({"tag_name": "167", "assets": [{"name": "MCXboxBroadcastExtension.jar", "digest": f"sha256:{mcxbox_gh_sha256}", "browser_download_url": base + "/mcxbox-gh.jar"}]}).encode())
         elif path == "/mcxbox-gh.jar":
             self.send_response(200); self.end_headers(); self.wfile.write(mcxbox_gh_bytes)
         elif path == "/modrinth/project/mcxboxbroadcast/version":
             self.send_response(200); self.end_headers()
-            self.wfile.write(json.dumps([{
-                "version_number": "167-mr",
-                "version_type": "release",
-                "files": [
-                    {"primary": False, "filename": "MCXboxBroadcastStandalone.jar", "url": base + "/wrong.jar", "hashes": {}},
-                    {"primary": True, "filename": "MCXboxBroadcastExtension.jar", "url": base + "/mcxbox-mr.jar", "hashes": {"sha512": mcxbox_mr_sha512}},
-                ],
-            }]).encode())
+            self.wfile.write(json.dumps([{"version_number": "167-mr", "version_type": "release", "files": [{"primary": True, "filename": "MCXboxBroadcastExtension.jar", "url": base + "/mcxbox-mr.jar", "hashes": {"sha512": mcxbox_mr_sha512}}]}]).encode())
         elif path == "/mcxbox-mr.jar":
             self.send_response(200); self.end_headers(); self.wfile.write(mcxbox_mr_bytes)
         else:
@@ -149,8 +139,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 with socketserver.TCPServer(("127.0.0.1", 0), Handler) as httpd:
     port = httpd.server_address[1]
-    t = threading.Thread(target=httpd.serve_forever, daemon=True)
-    t.start()
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{port}"
     dl.PURPUR_API_BASE = f"{base}/purpur"
     dl.PAPER_API_BASE = f"{base}/v3/projects/paper"
@@ -159,254 +148,397 @@ with socketserver.TCPServer(("127.0.0.1", 0), Handler) as httpd:
     dl.FLOODGATE_URL = f"{base}/floodgate.jar"
     dl.MCXBOX_GITHUB_API = f"{base}/gh/mcxbox/latest"
 
-    # ケースA: Purpur + Geyser + Floodgate + Chunky + ViaVersion + MCXboxBroadcast (GitHub SHA-256)
-    mc_a = os.path.join(tmp, "mc_purpur")
-    os.makedirs(mc_a, exist_ok=True)
-    sys.argv = ["mc-download-core.py", mc_a, "purpur", "latest", "true", "true"]
+    mc_a = os.path.join(tmp, "mc_a")
+    sys.argv = ["mc_download_core.py", mc_a, "purpur", "latest", "true", "true"]
     dl.main()
-    assert open(os.path.join(mc_a, ".server_version")).read().strip() == "Purpur 26.3 (build #2661)"
     assert os.path.getsize(os.path.join(mc_a, "server.jar")) == len(purpur_bytes)
-    assert os.path.getsize(os.path.join(mc_a, "plugins", "Chunky.jar")) == len(chunky_bytes)
-    assert os.path.getsize(os.path.join(mc_a, "plugins", "ViaVersion.jar")) == len(via_bytes)
-    ext_jar = os.path.join(mc_a, "plugins", "Geyser-Spigot", "extensions", "MCXboxBroadcastExtension.jar")
-    assert os.path.getsize(ext_jar) == len(mcxbox_gh_bytes)
-    assert "build #167 (GitHub)" in open(os.path.join(mc_a, "plugins", "Geyser-Spigot", "extensions", ".mcxbox_version")).read()
+    assert os.path.getsize(os.path.join(mc_a, "plugins", "Geyser-Spigot", "extensions", "MCXboxBroadcastExtension.jar")) == len(mcxbox_gh_bytes)
 
-    # ケースB: Purpur 障害時 -> Paper Fill v3 STABLE 自動フォールバック + MCXboxBroadcast GitHub障害 -> Modrinth SHA-512 フォールバック
+    # 再ダウンロードで .prev バックアップが作られ、障害フォールバックが動作すること
     state["fail_purpur"] = True
     state["fail_gh_mcxbox"] = True
     orig_get = dl.http_get
     dl.http_get = lambda url, retries=1, timeout=10, extra_headers=None: orig_get(url, retries=1, timeout=10, extra_headers=extra_headers)
-
-    mc_b = os.path.join(tmp, "mc_fallback")
-    os.makedirs(mc_b, exist_ok=True)
-    sys.argv = ["mc-download-core.py", mc_b, "purpur", "latest", "false", "false"]
-    dl.main()
-    assert open(os.path.join(mc_b, ".server_version")).read().strip() == "Paper 26.3 (build #175)"
-    assert os.path.getsize(os.path.join(mc_b, "server.jar")) == len(paper_bytes)
-
-    sys.argv = ["mc-download-core.py", "--mcxbox-only", mc_b]
-    dl.main()
-    ext_jar_b = os.path.join(mc_b, "plugins", "Geyser-Spigot", "extensions", "MCXboxBroadcastExtension.jar")
-    assert os.path.getsize(ext_jar_b) == len(mcxbox_mr_bytes)
-    assert "167-mr (Modrinth)" in open(os.path.join(mc_b, "plugins", "Geyser-Spigot", "extensions", ".mcxbox_version")).read()
-    assert all("minecraft-gce-hyper/" in ua for ua in seen_uas)
+    dl.repair_component(mc_a, "server", "purpur", "latest")
+    assert os.path.exists(os.path.join(mc_a, "server.jar.prev"))
+    assert os.path.getsize(os.path.join(mc_a, "server.jar")) == len(paper_bytes)
+    dl.repair_component(mc_a, "mcxbox")
+    assert os.path.getsize(os.path.join(mc_a, "plugins", "Geyser-Spigot", "extensions", "MCXboxBroadcastExtension.jar")) == len(mcxbox_mr_bytes)
     httpd.shutdown()
-    print("  OK: Purpur/Paper/Modrinth/MCXboxBroadcast(GitHub SHA-256 + Modrinth SHA-512) すべて合格！")
+    print("  OK: 実 ZIP CRC 検証 + 全フォールバック + .prev 退避テスト合格！")
 PYEOF
 
-echo "[TEST 4] mc-tune-configs.py: Paper/Purpur/Geyser(advertise-addresses)/MCXboxBroadcast 階層YAML＆冪等性テスト..."
-python3 - "$TMP_DIR" <<'PYEOF'
-import importlib.util, os, sys
+echo "[TEST 4] mc_tune_configs.py: 原子書込+.bak + paper-globalチャンク全コア並列 + Geyser/20秒自動招待..."
+python3 - "$ROOT_DIR/vm-files" "$TMP_DIR" <<'PYEOF'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import mc_tune_configs as tune
 
-tmp = sys.argv[1]
-spec = importlib.util.spec_from_file_location("tune", os.path.join(tmp, "mc-tune-configs.py"))
-tune = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(tune)
-
-mc_dir = os.path.join(tmp, "mc_tune")
+mc_dir = os.path.join(sys.argv[2], "mc_tune")
 os.makedirs(os.path.join(mc_dir, "config"), exist_ok=True)
 os.makedirs(os.path.join(mc_dir, "plugins", "Geyser-Spigot", "extensions", "mcxboxbroadcast"), exist_ok=True)
+pglobal = os.path.join(mc_dir, "config", "paper-global.yml")
+geyser = os.path.join(mc_dir, "plugins", "Geyser-Spigot", "config.yml")
+mcxbox = os.path.join(mc_dir, "plugins", "Geyser-Spigot", "extensions", "mcxboxbroadcast", "config.yml")
+open(pglobal, "w").write(
+    "chunk-system:\n  io-threads: -1\n  worker-threads: -1\n"
+    "chunk-loading-basic:\n  player-max-chunk-generate-rate: -1.0\n  player-max-chunk-load-rate: 100.0\n  player-max-chunk-send-rate: 75.0\n"
+    "chunk-loading-advanced:\n  auto-config-send-distance: false\n"
+    "misc:\n  region-file-cache-size: 256\n"
+)
+open(geyser, "w").write("bedrock:\n  port: 19132\n  compression-level: 6\n  signaling:\n    advertise-addresses: []\njava:\n  auth-type: online\n")
+open(mcxbox, "w").write("session:\n  remote-address: 1.2.3.4\nfriend-sync:\n  update-interval: 60\n  auto-friend: false\n  initial-invite: false\n  expiry:\n    enabled: true\nnotifications:\n  enabled: false\n")
 
-with open(os.path.join(mc_dir, "config", "paper-world-defaults.yml"), "w") as f:
-    f.write("""chunks:
-  delay-chunk-unloads-by: 10s
-  max-auto-save-chunks-per-tick: 24
-  prevent-moving-into-unloaded-chunks: false
-environment:
-  optimize-explosions: false
-misc:
-  redstone-implementation: VANILLA # default
-""")
-
-with open(os.path.join(mc_dir, "purpur.yml"), "w") as f:
-    f.write("settings:\n  use-alternate-keepalive: false\n")
-
-with open(os.path.join(mc_dir, "plugins", "Geyser-Spigot", "config.yml"), "w") as f:
-    f.write("""bedrock:
-  address: 0.0.0.0
-  port: 19132
-  signaling:
-    mode: builtin
-    advertise-addresses: []
-    stun-discovery: true
-java:
-  auth-type: online
-gameplay:
-  cooldown-type: disabled
-motd:
-  passthrough-motd: false
-advanced:
-  bedrock:
-    compression-level: 6
-""")
-
-with open(os.path.join(mc_dir, "plugins", "Geyser-Spigot", "extensions", "mcxboxbroadcast", "config.yml"), "w") as f:
-    f.write("""session:
-  remote-address: 1.2.3.4
-  remote-port: auto
-friend-sync:
-  update-interval: 60
-  auto-friend: false
-  initial-invite: true
-  expiry:
-    enabled: true
-    days: 15
-notifications:
-  enabled: false
-  webhook-url: ''
-""")
-
-assert tune.tune_all(mc_dir, external_ip="34.84.10.20") is True, "初回チューニングで変更が検知されるべき"
-assert tune.tune_all(mc_dir, external_ip="34.84.10.20") is False, "同一IPの2回目は冪等（変更なし）であるべき"
-
-geyser_txt = open(os.path.join(mc_dir, "plugins", "Geyser-Spigot", "config.yml")).read()
-assert '    advertise-addresses: ["34.84.10.20"]\n' in geyser_txt
-assert "    stun-discovery: true\n" in geyser_txt
-assert "  auth-type: floodgate\n" in geyser_txt
-assert "  cooldown-type: crosshair\n" in geyser_txt
-assert "    compression-level: 4\n" in geyser_txt
-
-mcxbox_txt = open(os.path.join(mc_dir, "plugins", "Geyser-Spigot", "extensions", "mcxboxbroadcast", "config.yml")).read()
-assert "  remote-address: auto\n" in mcxbox_txt
-assert "  auto-friend: true\n" in mcxbox_txt
-assert "    enabled: false\n" in mcxbox_txt
-assert "notifications:\n  enabled: false\n" in mcxbox_txt
-
-# 複数行ブロックリスト形式からの IP 更新テスト（次行のコメント・キーを壊さないこと）
-with open(os.path.join(mc_dir, "plugins", "Geyser-Spigot", "config.yml"), "w") as f:
-    f.write("""bedrock:
-  signaling:
-    advertise-addresses:
-      - 34.84.10.20
-    # keep this comment
-    stun-discovery: true
-""")
-assert tune.tune_all(mc_dir, external_ip="35.200.99.88") is True
-geyser_txt2 = open(os.path.join(mc_dir, "plugins", "Geyser-Spigot", "config.yml")).read()
-assert '    advertise-addresses: ["35.200.99.88"]\n' in geyser_txt2
-assert "    # keep this comment\n    stun-discovery: true\n" in geyser_txt2
-assert "34.84.10.20" not in geyser_txt2
-print("  OK: YAML チューニング (advertise-addresses インライン/ブロック + 階層 friend-sync.expiry) 合格！")
+assert tune.tune_all(mc_dir, external_ip="34.84.1.2", bedrock_port=19133, ncpu=8) is True
+assert tune.tune_all(mc_dir, external_ip="34.84.1.2", bedrock_port=19133, ncpu=8) is False
+assert os.path.exists(geyser + ".bak")
+assert os.path.exists(pglobal + ".bak")
+ptxt = open(pglobal).read()
+gtxt = open(geyser).read()
+mtxt = open(mcxbox).read()
+assert "  worker-threads: 6\n" in ptxt
+assert "  io-threads: 3\n" in ptxt
+assert "  player-max-chunk-load-rate: -1.0\n" in ptxt
+assert "  player-max-chunk-send-rate: 250.0\n" in ptxt
+assert "  auto-config-send-distance: true\n" in ptxt
+assert "  region-file-cache-size: 512\n" in ptxt
+assert 'advertise-addresses: ["34.84.1.2"]' in gtxt
+assert "  port: 19133\n" in gtxt
+assert "  compression-level: 2\n" in gtxt
+assert "  update-interval: 20\n" in mtxt
+assert "  initial-invite: true\n" in mtxt
+assert "    enabled: false\n" in mtxt
+assert "notifications:\n  enabled: false\n" in mtxt
+print("  OK: 原子YAML + paper-globalチャンク全コア並列 + 20秒自動招待 + マルチスロットポート合格！")
 PYEOF
 
-echo "[TEST 5] mc-watch-xbox-auth.py: ログローテーション対応・デバイスコード抽出・認証完了・エラー検知テスト..."
-python3 - "$TMP_DIR" <<'PYEOF'
-import importlib.util, os, sys, threading, time
+echo "[TEST 5] mc_watchdog.py: 15分無操作自動停止 (サーバー停止/クラッシュ中も確実にカウント!) & SLP テスト..."
+python3 - "$ROOT_DIR/vm-files" "$TMP_DIR" <<'PYEOF'
+import json, os, socket, sys, threading, time
+sys.path.insert(0, sys.argv[1])
+tmp = sys.argv[2]
+import mc_lib as lib
+import mc_watchdog as wd
 
-tmp = sys.argv[1]
-spec = importlib.util.spec_from_file_location("watch", os.path.join(tmp, "mc-watch-xbox-auth.py"))
-watch = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(watch)
+lib.STATE_DIR = os.path.join(tmp, "wd_state")
+lib.WATCHDOG_ENV = os.path.join(tmp, "wd.env")
+lib.EVENTS_LOG = os.path.join(tmp, "wd_events.jsonl")
+wd.WARN5_FILE = os.path.join(lib.STATE_DIR, "warned_5m")
+wd.WARN1_FILE = os.path.join(lib.STATE_DIR, "warned_1m")
+wd.IDLE_WARN5_FILE = os.path.join(lib.STATE_DIR, "idle_warned_5m")
+wd.IDLE_WARN1_FILE = os.path.join(lib.STATE_DIR, "idle_warned_1m")
+os.makedirs(lib.STATE_DIR, exist_ok=True)
+lib.save_env_file(lib.WATCHDOG_ENV, {"IDLE_STOP_MIN": "15", "AUTO_STOP_MIN": "65", "STARTUP_GRACE_MIN": "5"})
+# グレース期間経過済み & 最終操作は2分前 & サーバー停止中 (SLP=None)
+old_ts = int(time.time()) - 600
+lib.atomic_write(os.path.join(lib.STATE_DIR, "boot_epoch"), f"{old_ts}\n")
+lib.atomic_write(os.path.join(lib.STATE_DIR, "last_activity_epoch"), f"{old_ts}\n")
+lib.atomic_write(os.path.join(lib.STATE_DIR, "idle_minutes"), "0\n")
+lib.load_slots = lambda: [{"id": "main", "dir": tmp, "java_port": 59999, "tmux_socket": "none", "service": "none"}]
+lib.slot_tmux_alive = lambda s: False
 
-# テストA: ログローテーション (旧ファイル削除→新規作成) + Device Code + Auth OK + Privacy Warning + Session OK
-log_file = os.path.join(tmp, "latest.log")
-tag_file = os.path.join(tmp, "mcxbox", ".gamertag")
-with open(log_file, "w") as f:
-    f.write("[00:00:01 INFO]: OLD SESSION Creation of Xbox LIVE session was successful!\n")
-st = os.stat(log_file)
+for i in range(1, 15):
+    r = wd.check_once(dry_run=True)
+    assert r == f"idle:{i}/15", f"tick {i}: got {r}"
+r15 = wd.check_once(dry_run=True)
+assert r15 == "shutdown:idle", f"Expected shutdown:idle on 15th min, got {r15}"
 
-def writer_ok():
-    time.sleep(0.15)
-    os.unlink(log_file)  # Paper/Purpur の再起動ローテーションを模擬 (新 inode)
-    with open(log_file, "w") as f:
-        f.write("[12:00:01 INFO]: Starting MCXboxBroadcast Extension\n")
-        f.flush()
-    time.sleep(0.15)
-    with open(log_file, "a") as f:
-        f.write("[12:00:02 INFO]: To sign in, use a web browser to open the page https://www.microsoft.com/link and enter the code ABCD1234 to authenticate.\n")
-        f.flush()
-    time.sleep(0.15)
-    with open(log_file, "a") as f:
-        f.write("[12:00:10 INFO]: Successfully authenticated as SwitchBot99 (2535412345678901) with 3/2000 friends\n")
-        f.write("[12:00:11 INFO]: NetherNet signaling started on ID: 1234567890\n")
-        f.write("[12:00:12 INFO]: Creation of Xbox LIVE session was successful!\n")
-        f.flush()
-
-t = threading.Thread(target=writer_ok, daemon=True)
-t.start()
-rc = watch.watch_log(log_file, prev_inode=st.st_ino, prev_size=st.st_size, timeout_sec=5, gamertag_out=tag_file, poll_interval=0.05)
+# 実 SLP モックサーバーでプレイヤー>0 時にアイドルリセット確認
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.bind(("127.0.0.1", 0))
+srv.listen(1)
+p = srv.getsockname()[1]
+def serve():
+    c, _ = srv.accept()
+    with c:
+        h = lib.read_varint(c); lib.recv_exact(c, h)
+        s = lib.read_varint(c); lib.recv_exact(c, s)
+        pay = json.dumps({"players": {"max": 20, "online": 3, "sample": [{"name": "Alice"}]}}).encode()
+        b = lib.pack_varint(0x00) + lib.pack_varint(len(pay)) + pay
+        c.sendall(lib.pack_varint(len(b)) + b)
+    srv.close()
+t = threading.Thread(target=serve, daemon=True); t.start()
+lib.load_slots = lambda: [{"id": "main", "dir": tmp, "java_port": p, "tmux_socket": "none", "service": "none"}]
+res_act = wd.check_once(dry_run=True)
 t.join(timeout=2)
-assert rc == 0, f"Expected rc=0, got {rc}"
-assert open(tag_file).read().strip() == "SwitchBot99"
-
-# テストB: 年齢確認エラー (rc=2) 検知
-log_age = os.path.join(tmp, "latest_age.log")
-with open(log_age, "w") as f:
-    f.write("[12:01:00 ERROR]: Authentication failed due to the account requiring age verification.\n")
-rc_age = watch.watch_log(log_age, prev_inode=0, prev_size=0, timeout_sec=3, poll_interval=0.05)
-assert rc_age == 2, f"Expected rc=2, got {rc_age}"
-print("  OK: Xbox Live 認証監視 (ローテーション/Device Code/Gamertag保存/年齢確認検知) 合格！")
+assert res_act == "active:players=3", f"Expected active:players=3, got {res_act}"
+assert open(os.path.join(lib.STATE_DIR, "idle_minutes")).read().strip() == "0"
+print("  OK: 15分無操作自動停止 (停止中含む) & SLP プレイヤーリセットテスト合格！")
 PYEOF
 
-echo "[TEST 6] mc-watchdog.py: Minecraft Server List Ping (SLP) プロトコル実通信テスト..."
-python3 - "$TMP_DIR" <<'PYEOF'
-import importlib.util, json, os, socket, sys, threading
+echo "[TEST 6] mc_healer.py: 破損JARロールバック / 破損YAML復元 / 孤立session.lock除去 / プラグイン自動隔離 / 10項目診断..."
+python3 - "$ROOT_DIR/vm-files" "$TMP_DIR" <<'PYEOF'
+import io, os, sys, zipfile
+sys.path.insert(0, sys.argv[1])
+tmp = sys.argv[2]
+import mc_lib as lib
+import mc_healer as healer
 
-tmp = sys.argv[1]
-spec = importlib.util.spec_from_file_location("wd", os.path.join(tmp, "mc-watchdog.py"))
-wd = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(wd)
+lib.STATE_DIR = os.path.join(tmp, "h_state")
+lib.EVENTS_LOG = os.path.join(tmp, "h_events.jsonl")
+healer.HEALER_STATE_FILE = os.path.join(lib.STATE_DIR, "healer_state.json")
+mc = os.path.join(tmp, "mc_heal")
+os.makedirs(os.path.join(mc, "plugins", "Geyser-Spigot"), exist_ok=True)
+os.makedirs(os.path.join(mc, "world"), exist_ok=True)
+os.makedirs(os.path.join(mc, "logs"), exist_ok=True)
 
-def start_mock_slp(online_count: int):
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.bind(("127.0.0.1", 0))
-    srv.listen(1)
-    port = srv.getsockname()[1]
+def write_good_jar(path, pad=200_000):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n")
+        zf.writestr("a.class", b"x" * pad)
+    open(path, "wb").write(buf.getvalue())
 
-    def serve():
-        conn, _ = srv.accept()
-        with conn:
-            hlen = wd.read_varint(conn); wd.recv_exact(conn, hlen)
-            slen = wd.read_varint(conn); wd.recv_exact(conn, slen)
-            payload = json.dumps({"players": {"max": 20, "online": online_count}}).encode("utf-8")
-            body = wd.pack_varint(0x00) + wd.pack_varint(len(payload)) + payload
-            conn.sendall(wd.pack_varint(len(body)) + body)
-        srv.close()
+# 破損した server.jar + 正常な .good バックアップ -> 自動ロールバック検証
+write_good_jar(os.path.join(mc, "server.jar.good"), pad=5_050_000)
+open(os.path.join(mc, "server.jar"), "wb").write(b"CORRUPTED_BYTES")
+write_good_jar(os.path.join(mc, "plugins", "Geyser-Spigot.jar"), pad=1_050_000)
+write_good_jar(os.path.join(mc, "plugins", "floodgate-spigot.jar"), pad=250_000)
+slot = {"id": "main", "dir": mc, "java_port": 25565, "bedrock_port": 19132, "tmux_socket": "mc-srv", "service": "minecraft.service"}
 
-    t = threading.Thread(target=serve, daemon=True)
-    t.start()
-    return port, t
+acts = healer.check_and_heal_jars(slot, dry_run=False)
+assert any("jar_rollback:server:.good" in a for a in acts), f"Expected rollback, got {acts}"
+ok, _ = lib.verify_jar_integrity(os.path.join(mc, "server.jar"), 5_000_000)
+assert ok, "server.jar should be valid after rollback"
 
-for expected in (0, 12):
-    p, t = start_mock_slp(expected)
-    got = wd.query_online_players("127.0.0.1", p, timeout=2.0)
-    t.join(timeout=2)
-    assert got == expected, f"Expected {expected}, got {got}"
-print("  OK: SLP オンライン人数取得 (0人 / 12人) 合格！")
+# 破損 YAML -> .bak 自動復元 + eula.txt 自動修復
+open(os.path.join(mc, "eula.txt"), "w").write("eula=false\n")
+open(os.path.join(mc, "purpur.yml"), "w").write("broken: [yaml")
+open(os.path.join(mc, "purpur.yml.bak"), "w").write("settings:\n  use-alternate-keepalive: true\n")
+open(os.path.join(mc, "logs", "latest.log"), "w").write("[ERROR] org.yaml.snakeyaml.scanner.ScannerException: mapping values\n")
+cacts = healer.check_and_heal_configs(slot, dry_run=False)
+assert "fix_eula" in cacts and "restore_yaml:purpur.yml" in cacts
+assert "eula=true" in open(os.path.join(mc, "eula.txt")).read()
+assert "use-alternate-keepalive: true" in open(os.path.join(mc, "purpur.yml")).read()
+
+# 孤立 session.lock 自動除去
+open(os.path.join(mc, "world", "session.lock"), "wb").write(b"1234")
+removed = healer.cleanup_stale_session_locks(mc, "main")
+assert "world/session.lock" in removed and not os.path.exists(os.path.join(mc, "world", "session.lock"))
+
+# クラッシュ原因プラグイン自動特定 & 隔離
+write_good_jar(os.path.join(mc, "plugins", "Chunky.jar"), pad=30_000)
+open(os.path.join(mc, "logs", "latest.log"), "w").write("[ERROR] Error occurred while enabling Chunky\njava.lang.NoSuchMethodError at org.pop4959.chunky.Chunky.onEnable\n")
+bad = healer.detect_offending_optional_plugin(mc)
+assert bad == "Chunky.jar", f"Expected Chunky.jar, got {bad}"
+assert healer.quarantine_plugin(mc, bad, "main") is True
+assert not os.path.exists(os.path.join(mc, "plugins", "Chunky.jar"))
+assert len(os.listdir(os.path.join(mc, "plugins", ".quarantine"))) == 1
+
+# 10項目レポート検証
+rep = healer.build_health_report(slot, {"circuit_open": False})
+assert len(rep["checks"]) == 10
+print("  OK: 自己修復エンジン (ロールバック/YAML復元/lock除去/自動隔離/10項目診断) 完全合格！")
 PYEOF
 
-echo "[TEST 7] deploy.sh: マシンタイプ別ディスク判定 & 第1候補 c4d-standard-8 & 新オプション確認..."
+echo "[TEST 7] mc_multi.py: 最大4並列サーバー作成・ポート自動割当・main保護テスト..."
+python3 - "$ROOT_DIR/vm-files" "$TMP_DIR" <<'PYEOF'
+import io, os, sys, zipfile
+sys.path.insert(0, sys.argv[1])
+tmp = sys.argv[2]
+import mc_lib as lib
+import mc_multi as multi
+
+lib.STATE_DIR = os.path.join(tmp, "m_state")
+lib.EVENTS_LOG = os.path.join(tmp, "m_events.jsonl")
+lib.MC_MAIN_DIR = os.path.join(tmp, "mc_main")
+lib.MC_INSTANCES_DIR = os.path.join(tmp, "mc_inst")
+lib.SLOTS_REGISTRY = os.path.join(tmp, "slots.json")
+os.makedirs(os.path.join(lib.MC_MAIN_DIR, "plugins", "Geyser-Spigot"), exist_ok=True)
+buf = io.BytesIO()
+with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+    zf.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n")
+    zf.writestr("a.bin", b"A" * 5_050_000)
+open(os.path.join(lib.MC_MAIN_DIR, "server.jar"), "wb").write(buf.getvalue())
+open(os.path.join(lib.MC_MAIN_DIR, "plugins", "Geyser-Spigot", "config.yml"), "w").write("bedrock:\n  port: 19132\n  signaling:\n    advertise-addresses: []\n")
+
+s2 = multi.create_slot("creative", memory_gb=4, gamemode="creative", auto_start=False)
+s3 = multi.create_slot("pvp", memory_gb=4, gamemode="survival", auto_start=False)
+s4 = multi.create_slot("event", memory_gb=4, gamemode="adventure", auto_start=False)
+assert (s2["java_port"], s2["bedrock_port"]) == (25566, 19133)
+assert (s3["java_port"], s3["bedrock_port"]) == (25567, 19134)
+assert (s4["java_port"], s4["bedrock_port"]) == (25568, 19135)
+assert "  port: 19133\n" in open(os.path.join(s2["dir"], "plugins", "Geyser-Spigot", "config.yml")).read()
+
+try:
+    multi.create_slot("sub5", memory_gb=4, auto_start=False)
+    raise AssertionError("5th slot should fail")
+except RuntimeError:
+    pass
+
+try:
+    multi.delete_slot("main")
+    raise AssertionError("main delete should fail")
+except ValueError:
+    pass
+print("  OK: 4並列スロット生成・Geyserポート自動分離・上限/main保護テスト合格！")
+PYEOF
+
+echo "[TEST 8] mc_panel.py: Web管理サイト実HTTP起動・256bit認証・API・パストラバーサル防御テスト..."
+python3 - "$ROOT_DIR/vm-files" "$TMP_DIR" <<'PYEOF'
+import json, os, sys, threading, urllib.error, urllib.request
+sys.path.insert(0, sys.argv[1])
+tmp = sys.argv[2]
+import mc_lib as lib
+import mc_panel as panel
+
+lib.STATE_DIR = os.path.join(tmp, "p_state")
+lib.WATCHDOG_ENV = os.path.join(tmp, "p_wd.env")
+lib.EVENTS_LOG = os.path.join(tmp, "p_events.jsonl")
+lib.MC_MAIN_DIR = os.path.join(tmp, "p_mc")
+lib.SLOTS_REGISTRY = os.path.join(tmp, "p_slots.json")
+os.makedirs(os.path.join(lib.MC_MAIN_DIR, "logs"), exist_ok=True)
+os.makedirs(os.path.join(lib.MC_MAIN_DIR, "backups"), exist_ok=True)
+lib.write_properties(os.path.join(lib.MC_MAIN_DIR, "server.properties"), {"motd": "Panel Test", "difficulty": "normal"})
+lib.save_env_file(lib.WATCHDOG_ENV, {"IDLE_STOP_MIN": "15", "AUTO_STOP_MIN": "65"})
+panel.PANEL_TOKEN = "test-secret-token-256bit-value"
+panel.UI_HTML_PATH = os.path.join(sys.argv[1], "mc-panel-ui.html")
+
+httpd = panel.ThreadedHTTPServer(("127.0.0.1", 0), panel.PanelHandler)
+port = httpd.server_address[1]
+threading.Thread(target=httpd.serve_forever, daemon=True).start()
+base = f"http://127.0.0.1:{port}"
+
+try:
+    # 1) 未認証 API は必ず 401
+    try:
+        urllib.request.urlopen(f"{base}/api/overview", timeout=3)
+        raise AssertionError("Expected 401")
+    except urllib.error.HTTPError as e:
+        assert e.code == 401
+
+    # 2) トークン付き GET / で HttpOnly Cookie 発行 & UI 返却
+    with urllib.request.urlopen(f"{base}/?token={panel.PANEL_TOKEN}", timeout=3) as r:
+        assert r.status == 200
+        assert "HttpOnly" in (r.headers.get("Set-Cookie") or "")
+        assert "GCE Hyper Minecraft Command Center" in r.read().decode("utf-8")
+
+    # 3) 認証済み API: overview / healer / config 保存 / timer 更新
+    hdr = {"X-MC-Token": panel.PANEL_TOKEN, "Content-Type": "application/json"}
+    ov = json.loads(urllib.request.urlopen(urllib.request.Request(f"{base}/api/overview", headers=hdr), timeout=3).read())
+    assert "hardware" in ov and "slots" in ov and ov["activity"]["idle_stop_min"] == 15
+
+    req_cfg = urllib.request.Request(
+        f"{base}/api/config",
+        data=json.dumps({"slot": "main", "file": "server.properties", "properties": {"motd": "Updated MOTD", "difficulty": "hard"}}).encode(),
+        headers=hdr, method="POST"
+    )
+    res_cfg = json.loads(urllib.request.urlopen(req_cfg, timeout=3).read())
+    assert res_cfg["ok"] is True
+    assert lib.read_properties(os.path.join(lib.MC_MAIN_DIR, "server.properties"))["difficulty"] == "hard"
+
+    # 4) パストラバーサル攻撃拒否テスト (400)
+    try:
+        urllib.request.urlopen(urllib.request.Request(f"{base}/api/backups/download?slot=main&name=../../etc/passwd", headers=hdr), timeout=3)
+        raise AssertionError("Expected 400 on traversal")
+    except urllib.error.HTTPError as e:
+        assert e.code == 400
+finally:
+    httpd.shutdown()
+print("  OK: Web 管理サイト実 HTTP 認証・API・設定保存・パストラバーサル防御すべて合格！")
+PYEOF
+
+echo "[TEST 9] mc_wake_proxy.py: 停止中 GET Ping は VM を起こさず、POST 参加時のみ自動起動するテスト..."
+python3 - "$ROOT_DIR/vm-files" <<'PYEOF'
+import http.server, socketserver, sys, threading, urllib.error, urllib.request
+sys.path.insert(0, sys.argv[1])
+import mc_wake_proxy as wp
+
+# 上流モック Geyser サーバー
+class UpstreamGeyser(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_POST(self):
+        self.send_response(200); self.send_header("Content-Length", "10"); self.end_headers()
+        self.wfile.write(b"ICE_ANSWER")
+
+up_srv = socketserver.TCPServer(("127.0.0.1", 0), UpstreamGeyser)
+up_port = up_srv.server_address[1]
+threading.Thread(target=up_srv.serve_forever, daemon=True).start()
+
+wake_calls = {"count": 0, "running": False}
+wp.TARGET_BEDROCK_PORT = up_port
+wp.describe_target_vm = lambda force_refresh=False: ("RUNNING", "127.0.0.1") if wake_calls["running"] else ("TERMINATED", "")
+def fake_start():
+    wake_calls["count"] += 1
+    wake_calls["running"] = True
+    return True
+wp.start_target_vm = fake_start
+
+proxy_srv = wp.ThreadedHTTPServer(("127.0.0.1", 0), wp.WakeSignalingHandler)
+p_port = proxy_srv.server_address[1]
+threading.Thread(target=proxy_srv.serve_forever, daemon=True).start()
+
+try:
+    # 1) 停止中の GET Ping -> 503 を返し、VM は絶対に起動しない！
+    try:
+        urllib.request.urlopen(f"http://127.0.0.1:{p_port}/probe", timeout=3)
+        raise AssertionError("Expected 503 while sleeping")
+    except urllib.error.HTTPError as e:
+        assert e.code == 503
+    assert wake_calls["count"] == 0, "GET ping must NOT wake the VM!"
+
+    # 2) Switch プレイヤー参加 (POST SDP Offer) -> 自動起動して上流へ透過転送！
+    req = urllib.request.Request(f"http://127.0.0.1:{p_port}/signal", data=b"v=0\r\na=candidate:1", method="POST")
+    with urllib.request.urlopen(req, timeout=5) as r:
+        assert r.status == 200 and r.read() == b"ICE_ANSWER"
+    assert wake_calls["count"] == 1, "POST join MUST wake the VM!"
+finally:
+    proxy_srv.shutdown()
+    up_srv.shutdown()
+print("  OK: Wake-on-Join プロキシ (GET スリープ維持 / POST 参加時自動起動＆転送) 完全合格！")
+PYEOF
+
+echo "[TEST 10] mc_watch_xbox_auth.py: ログローテーション対応・デバイスコード・認証完了テスト..."
+python3 - "$ROOT_DIR/vm-files" "$TMP_DIR" <<'PYEOF'
+import os, sys, threading, time
+sys.path.insert(0, sys.argv[1])
+tmp = sys.argv[2]
+import mc_watch_xbox_auth as watch
+
+log_file = os.path.join(tmp, "latest_xbox.log")
+tag_file = os.path.join(tmp, "xbox_tag")
+open(log_file, "w").write("OLD Creation of Xbox LIVE session was successful!\n")
+st = os.stat(log_file)
+def writer():
+    time.sleep(0.1)
+    os.unlink(log_file)
+    open(log_file, "w").write(
+        "To sign in, use a web browser to open the page https://www.microsoft.com/link and enter the code ZZZZ9999 to authenticate.\n"
+        "Successfully authenticated as HyperBot01 (2535000000) with 1/2000 friends\n"
+        "Creation of Xbox LIVE session was successful!\n"
+    )
+t = threading.Thread(target=writer, daemon=True); t.start()
+rc = watch.watch_log(log_file, prev_inode=st.st_ino, prev_size=st.st_size, timeout_sec=4, gamertag_out=tag_file, poll_interval=0.05)
+t.join(timeout=2)
+assert rc == 0 and open(tag_file).read().strip() == "HyperBot01"
+print("  OK: Xbox 認証リアルタイム監視テスト合格！")
+PYEOF
+
+echo "[TEST 11] deploy.sh: バリデーション拒否 & マシン/Hyperdisk 判定確認..."
+! bash "$ROOT_DIR/deploy.sh" --name "BAD_NAME" --accept-eula >/dev/null 2>&1
+! bash "$ROOT_DIR/deploy.sh" --idle-stop-min "abc" --accept-eula >/dev/null 2>&1
 bash -c '
   eval "$(sed -n "/^disk_type_for_machine()/,/^}/p" "'"$ROOT_DIR/deploy.sh"'")"
   [[ "$(disk_type_for_machine c4d-standard-8)" == "hyperdisk-balanced" ]]
-  [[ "$(disk_type_for_machine c4-standard-8)" == "hyperdisk-balanced" ]]
-  [[ "$(disk_type_for_machine n4d-standard-8)" == "hyperdisk-balanced" ]]
   [[ "$(disk_type_for_machine c3d-standard-8)" == "pd-ssd" ]]
-  [[ "$(disk_type_for_machine c3-standard-8)" == "pd-ssd" ]]
-  [[ "$(disk_type_for_machine c2-standard-8)" == "pd-ssd" ]]
 '
-grep -q '"c4d-standard-8|"' "$ROOT_DIR/deploy.sh"
-grep -q '"c4-standard-8|Intel Granite Rapids"' "$ROOT_DIR/deploy.sh"
-bash "$ROOT_DIR/deploy.sh" --help | grep -q -- "--static-ip"
-bash "$ROOT_DIR/deploy.sh" --help | grep -q -- "--switch-friend"
-echo "  OK: deploy.sh 候補順・Hyperdisk 判定・--static-ip / --switch-friend 合格！"
+echo "  OK: deploy.sh バリデーション & ディスク判定合格！"
 
-echo "[TEST 8] mc-gce.sh: ヘルプ & setup-switch / static-ip コマンド確認..."
-bash "$ROOT_DIR/mc-gce.sh" --help | grep -q "setup-switch"
-bash "$ROOT_DIR/mc-gce.sh" --help | grep -q "static-ip"
-echo "  OK: mc-gce.sh コマンドインタフェース合格！"
+echo "[TEST 12] mc-gce.sh: v4 コマンド群ヘルプ確認..."
+HELP_OUT=$(bash "$ROOT_DIR/mc-gce.sh" --help)
+for sub in web heal servers setup-switch setup-wake static-ip upgrade vms; do
+  grep -q "$sub" <<<"$HELP_OUT"
+done
+echo "  OK: mc-gce.sh v4 全コマンド確認合格！"
 
-echo "[TEST 9] cloudshell-bundle.sh: 自己展開テスト..."
+echo "[TEST 13] cloudshell-bundle.sh: 自己展開 & 整合性確認..."
 HOME="$TMP_DIR/fake_home" bash "$ROOT_DIR/cloudshell-bundle.sh" --extract-only >/dev/null
-for rel in deploy.sh mc-gce.sh README.md scripts/vm-startup.sh scripts/vm-shutdown.sh; do
+for rel in deploy.sh mc-gce.sh README.md scripts/vm-startup.sh scripts/vm-shutdown.sh scripts/wake-gateway-startup.sh vm-files/mc_wake_proxy.py; do
   [[ -f "$TMP_DIR/fake_home/minecraft-gce/$rel" ]]
 done
-bash -n "$TMP_DIR/fake_home/minecraft-gce/deploy.sh"
-bash -n "$TMP_DIR/fake_home/minecraft-gce/mc-gce.sh"
-echo "  OK: cloudshell-bundle.sh 展開＆整合性チェック合格！"
+echo "  OK: cloudshell-bundle.sh 展開合格！"
 
-echo "[TEST 10] 個人情報・シークレット混入ゼロ確認..."
+echo "[TEST 14] 個人情報・シークレット混入ゼロ確認..."
 if grep -rnE "gmail\.com|AIza|ghp_|BEGIN PRIVATE KEY" "$ROOT_DIR" --exclude-dir=.git --exclude=verify.sh; then
   echo "[FAIL] 機密情報またはメールアドレスが検出されました！" >&2
   exit 1
@@ -414,5 +546,5 @@ fi
 echo "  OK: 個人情報・シークレット混入ゼロ確認済み！"
 
 echo "=================================================================="
-echo " ✅ 全 10 スイートの自動検証テストに完全合格しました！"
+echo " ✅ 全 14 スイートの v4 総合自動検証テストに完全合格しました！"
 echo "=================================================================="

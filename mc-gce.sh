@@ -1,11 +1,26 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Google Cloud Hyper Minecraft Server 日常管理スクリプト
+# Google Cloud Hyper Minecraft Server v4 統合管理 CLI
+# - 総合 Web 管理サイト (bash mc-gce.sh web -> Cloud Shell Web Preview 1クリック)
+# - 10項目自律自己修復 (heal) / 最大4並列サーバー (servers) / マルチVM管理 (--vm / vms)
+# - Switch フレンド自動招待 (setup-switch) / 停止中常駐＆参加自動起動 (setup-wake)
+# - GCE 固定外部 IP (static-ip) / 既存 VM 無停止 v4 アップグレード (upgrade)
 # ==============================================================================
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CONFIG_FILE="${SCRIPT_DIR}/.mc-gce.env"
+TARGET_VM_OVERRIDE=""
+
+if [[ "${1:-}" == "--vm" ]] && [[ -n "${2:-}" ]]; then
+  TARGET_VM_OVERRIDE="$2"
+  shift 2
+fi
+
+if [[ -n "$TARGET_VM_OVERRIDE" ]] && [[ -f "${SCRIPT_DIR}/.mc-gce.${TARGET_VM_OVERRIDE}.env" ]]; then
+  CONFIG_FILE="${SCRIPT_DIR}/.mc-gce.${TARGET_VM_OVERRIDE}.env"
+else
+  CONFIG_FILE="${SCRIPT_DIR}/.mc-gce.env"
+fi
 
 if [[ -f "$CONFIG_FILE" ]]; then
   # shellcheck disable=SC1090
@@ -13,7 +28,7 @@ if [[ -f "$CONFIG_FILE" ]]; then
 fi
 
 PROJECT_ID="${PROJECT_ID:-$(gcloud config get-value project 2>/dev/null || true)}"
-INSTANCE_NAME="${INSTANCE_NAME:-mc-hyper}"
+INSTANCE_NAME="${TARGET_VM_OVERRIDE:-${INSTANCE_NAME:-mc-hyper}}"
 ZONE="${ZONE:-asia-northeast1-b}"
 REGION="${REGION:-${ZONE%-*}}"
 FIREWALL_RULE="${FIREWALL_RULE:-allow-minecraft-java-bedrock}"
@@ -21,29 +36,39 @@ STATIC_IP_NAME="${STATIC_IP_NAME:-}"
 
 usage() {
   cat <<'EOF'
-使い方: bash mc-gce.sh <コマンド> [引数]
+使い方: bash mc-gce.sh [--vm <VM名>] <コマンド> [引数]
 
-コマンド:
-  start                       VM を起動し、今回の接続IP (Java版 / 統合版) を表示
-  stop                        ワールドを安全保存して VM を停止 (CPU/RAM 課金ストップ)
-  ip                          現在の接続アドレスと固定IP状態を表示
-  status                      VM 状態・実CPU・オンライン人数・Switch配信・自動停止残りを表示
-  setup-switch [オプション]   Switch / Switch 2 フレンド欄1タップ参加 (MCXboxBroadcast) を自動導入＆認証
-                              オプション: --status / --reauth / --disable
-  static-ip [on|off|status]   GCE 固定外部 IP の有効化（無停止昇格対応）・解除・状態確認
-  bench                       実CPUモデル / AVX-512 / THP / BBR / Spark TPS を即時診断
-  pregen [半径|status|...]    Chunky でスポーン周辺チャンクを事前生成 (既定: 半径2000)
-  op <Javaプレイヤー名>        Java版プレイヤーへ OP 権限を付与
-  op-bedrock <タグ>            統合版プレイヤーへ OP 権限を付与 (先頭の . を自動補完)
-  console                     Minecraft コンソールに接続 (Ctrl+B → D で抜ける)
-  cmd "<コマンド>"            任意のサーバーコマンドを実行
-  extend [分|off]             自動停止タイマーを延長 (既定: 60分)
-  update [purpur|paper] [ver] サーバー本体 & 全プラグイン (& MCXboxBroadcast) を最新へ安全更新
-  backup                      ワールドの即時バックアップを作成
-  download-world              最新のワールドバックアップを手元へダウンロード
-  ssh                         VM へ直接 SSH ログイン
-  logs                        初回構築ログ (/var/log/mc-startup.log) を表示
-  destroy                     VM・ファイアウォール・固定IP を完全削除 (以降の課金 0 円)
+★ v4 新機能・管理コマンド:
+  web [ポート]                 総合 Web 管理サイトを安全な SSH トンネルで起動 (既定: 8080 / Cloud Shell Web Preview 対応)
+  heal [--report|--force]      10項目自律自己修復エンジンを即時実行 / 診断レポート表示
+  servers <list|create|start|stop|restart|delete> [...]
+                               1台の VM 内で最大 4 サーバーを並列管理 (ポート 25565-25568 / 19132-19135)
+  setup-switch [オプション]    Switch / Switch 2 フレンド自動承認＆20秒自動招待 (MCXboxBroadcast) を導入＆認証
+                               オプション: --status / --reauth / --disable
+  setup-wake [オプション]      停止中でも Switch フレンドに「プレイ中」表示＆参加で自動起動する 24h Wake-on-Join GW を構築
+                               オプション: --resize-4vcpu / --status / --reauth / --destroy
+  static-ip [on|off|status]    GCE 固定外部 IP の有効化（無停止昇格対応）・解除・状態確認
+  upgrade                      既存の v2/v3 VM をワールド保持のまま最新 v4 へ自動アップグレード
+  vms                          プロジェクト内の全 VM と稼働 vCPU 合計 (/ 8 vCPU 無料上限) を一覧表示
+
+基本操作:
+  start                        VM を起動し、接続先 IP (Java / 統合版) を表示
+  stop                         全並列スロットを安全保存して VM を停止 (CPU/RAM 課金ストップ)
+  ip                           現在の接続アドレスと固定 IP 状態を表示
+  status                       VM 状態・実 CPU・オンライン人数・無人自動停止・Switch 配信・並列一覧を表示
+  bench                        実 CPU モデル / AVX-512 / THP / BBR / Spark TPS を即時診断
+  pregen [半径|status|...]     Chunky でスポーン周辺チャンクを事前生成 (既定: 半径2000)
+  op <Javaプレイヤー名>        Java 版プレイヤーへ OP 権限を付与
+  op-bedrock <タグ>            統合版/Switch プレイヤーへ OP 権限を付与 (先頭の . を自動補完)
+  console [スロット名]         Minecraft コンソールに接続 (既定: main / Ctrl+B → D で抜ける)
+  cmd "<コマンド>"             メインサーバーへ任意コマンドを送信
+  extend [分|off]              最大稼働タイマーを延長 (既定: 60分 / 15分無人停止は維持)
+  update [purpur|paper] [ver]  サーバー本体 & 全プラグイン (& MCXboxBroadcast) を最新へ安全更新
+  backup [スロット名]          ワールドの即時バックアップを作成
+  download-world [スロット名]  最新のワールドバックアップを手元へダウンロード
+  ssh                          VM へ直接 SSH ログイン
+  logs                         初回構築ログ (/var/log/mc-startup.log) を表示
+  destroy                      VM・ファイアウォール・固定 IP を完全削除 (以降の課金 0 円)
 EOF
 }
 
@@ -61,7 +86,8 @@ save_env() {
       --project="$PROJECT_ID" --zone="$ZONE" \
       --format='value(machineType.basename())' 2>/dev/null || true)
   fi
-  cat >"$CONFIG_FILE" <<EOF
+  local body
+  body=$(cat <<EOF
 PROJECT_ID="${PROJECT_ID}"
 INSTANCE_NAME="${INSTANCE_NAME}"
 ZONE="${ZONE}"
@@ -70,6 +96,9 @@ MACHINE_TYPE="${mt}"
 FIREWALL_RULE="${FIREWALL_RULE}"
 STATIC_IP_NAME="${STATIC_IP_NAME}"
 EOF
+)
+  printf '%s\n' "$body" >"$CONFIG_FILE"
+  printf '%s\n' "$body" >"${SCRIPT_DIR}/.mc-gce.${INSTANCE_NAME}.env"
 }
 
 get_static_ip_addr() {
@@ -80,33 +109,61 @@ get_static_ip_addr() {
 }
 
 wait_for_ssh() {
-  echo "[WAIT] VM の SSH 接続準備を待機中..."
+  local target="${1:-$INSTANCE_NAME}"
+  local z="${2:-$ZONE}"
+  echo "[WAIT] VM (${target}) の SSH 接続準備を待機中..."
   for _ in $(seq 1 24); do
-    if gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
+    if gcloud compute ssh "$target" --project="$PROJECT_ID" --zone="$z" \
       --command="true" --quiet >/dev/null 2>&1; then
       return 0
     fi
     sleep 5
   done
-  echo "[ERROR] VM への SSH 接続がタイムアウトしました。しばらく待ってから再試行してください。" >&2
+  echo "[ERROR] VM (${target}) への SSH 接続がタイムアウトしました。" >&2
   return 1
 }
 
-ensure_vm_scripts_v3() {
-  if gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
-    --command="test -x /usr/local/bin/mc-setup-switch" --quiet >/dev/null 2>&1; then
-    return 0
+ensure_vm_running() {
+  local status
+  status=$(gcloud compute instances describe "$INSTANCE_NAME" \
+    --project="$PROJECT_ID" --zone="$ZONE" --format='get(status)' 2>/dev/null || echo "NOT_FOUND")
+  if [[ "$status" == "NOT_FOUND" ]]; then
+    echo "[ERROR] VM (${INSTANCE_NAME} @ ${ZONE}) が見つかりません。先に bash deploy.sh を実行してください。" >&2
+    exit 1
   fi
-  echo "[UPGRADE] 既存 VM に v3 Switch 対応スクリプトを自動反映します（ワールドデータは保持されます）..."
+  if [[ "$status" != "RUNNING" ]]; then
+    echo "[INFO] VM が停止中のため自動で起動します..."
+    gcloud compute instances start "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" --quiet
+    wait_for_ssh "$INSTANCE_NAME" "$ZONE"
+  fi
+}
+
+upgrade_vm_to_v4() {
+  echo "[UPGRADE] VM (${INSTANCE_NAME} @ ${ZONE}) を最新 v4 (Web管理サイト・10項目自己修復・4並列対応) へ更新中..."
+  # ファイアウォールも 4 並列ポート対応へ自動拡張
+  if gcloud compute firewall-rules describe "$FIREWALL_RULE" --project="$PROJECT_ID" >/dev/null 2>&1; then
+    gcloud compute firewall-rules update "$FIREWALL_RULE" \
+      --project="$PROJECT_ID" \
+      --rules="tcp:25565-25568,udp:19132-19135,tcp:19132-19135" \
+      --quiet >/dev/null 2>&1 || true
+  fi
   gcloud compute instances add-metadata "$INSTANCE_NAME" \
     --project="$PROJECT_ID" --zone="$ZONE" \
     --metadata-from-file="startup-script=${SCRIPT_DIR}/scripts/vm-startup.sh,shutdown-script=${SCRIPT_DIR}/scripts/vm-shutdown.sh" \
     --quiet
-  gcloud compute scp "${SCRIPT_DIR}/scripts/vm-startup.sh" "${INSTANCE_NAME}:/tmp/mc-startup-v3.sh" \
+  gcloud compute scp "${SCRIPT_DIR}/scripts/vm-startup.sh" "${INSTANCE_NAME}:/tmp/mc-startup-v4.sh" \
     --project="$PROJECT_ID" --zone="$ZONE" --quiet
   gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
-    --command="sudo bash /tmp/mc-startup-v3.sh && rm -f /tmp/mc-startup-v3.sh" --quiet
-  echo "[OK] VM スクリプトの v3 アップグレードが完了しました！"
+    --command="sudo bash /tmp/mc-startup-v4.sh && rm -f /tmp/mc-startup-v4.sh" --quiet
+  echo "[OK] VM の v4 アップグレードが完了しました！（ワールドデータは完全保持されています）"
+}
+
+ensure_vm_v4() {
+  if gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
+    --command="test -x /usr/local/bin/mc-panel.py && test -x /usr/local/bin/mc-healer.py" --quiet >/dev/null 2>&1; then
+    return 0
+  fi
+  upgrade_vm_to_v4
 }
 
 show_ip() {
@@ -149,13 +206,15 @@ case "$CMD" in
     echo "[START] 外部 IP を取得しました:"
     show_ip
     echo "💡 2回目以降の起動は通常 20〜40 秒ほどでサーバーへ接続可能になります。"
+    echo "🌐 Web 管理サイトを開くには: bash mc-gce.sh web"
     ;;
 
   stop)
     require_project
-    echo "[STOP] ワールドを保存してから VM (${INSTANCE_NAME}) を停止中..."
+    echo "[STOP] 全ワールドを安全保存してから VM (${INSTANCE_NAME}) を停止中..."
     gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
-      --command="sudo systemctl stop minecraft || true" --quiet 2>/dev/null || true
+      --command="for s in \$(systemctl list-units --type=service --state=active --no-legend 'minecraft*.service' | awk '{print \$1}'); do sudo systemctl stop \"\$s\" || true; done" \
+      --quiet 2>/dev/null || true
     gcloud compute instances stop "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" --quiet
     echo "[OK] VM を停止しました（CPU/RAM 課金は停止しています）。"
     ;;
@@ -177,6 +236,102 @@ case "$CMD" in
     fi
     ;;
 
+  vms)
+    require_project
+    echo "================================================================"
+    echo " 🖥️ プロジェクト (${PROJECT_ID}) の全 VM と vCPU 使用状況"
+    echo "================================================================"
+    gcloud compute instances list --project="$PROJECT_ID" \
+      --format='table(name,zone.basename(),machineType.basename(),status,networkInterfaces[0].accessConfigs[0].natIP:label=EXTERNAL_IP)'
+    echo "----------------------------------------------------------------"
+    python3 - "$PROJECT_ID" <<'PYEOF'
+import json, re, subprocess, sys
+out = subprocess.check_output(["gcloud", "compute", "instances", "list", "--project", sys.argv[1], "--format=json"]).decode()
+vms = json.loads(out or "[]")
+running_vcpu = 0
+for v in vms:
+    if v.get("status") != "RUNNING":
+        continue
+    mt = v.get("machineType", "").rsplit("/", 1)[-1]
+    if mt in ("e2-micro", "e2-small", "e2-medium"):
+        running_vcpu += 2
+    else:
+        m = re.search(r"-(\d+)$", mt)
+        running_vcpu += int(m.group(1)) if m else 1
+print(f"  現在稼働中の合計 vCPU : {running_vcpu} / 8 vCPU (無料トライアル同時上限)")
+print(f"  残り同時起動可能 vCPU : {max(0, 8 - running_vcpu)} vCPU (停止中 VM は vCPU を消費しません)")
+PYEOF
+    echo "================================================================"
+    ;;
+
+  upgrade)
+    require_project
+    ensure_vm_running
+    upgrade_vm_to_v4
+    ;;
+
+  web)
+    require_project
+    LOCAL_PORT="${1:-8080}"
+    if ! [[ "$LOCAL_PORT" =~ ^[0-9]+$ ]] || [[ "$LOCAL_PORT" -lt 1024 ]] || [[ "$LOCAL_PORT" -gt 65535 ]]; then
+      echo "[ERROR] ポート番号は 1024〜65535 で指定してください: ${LOCAL_PORT}" >&2
+      exit 1
+    fi
+    ensure_vm_running
+    ensure_vm_v4
+    gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
+      --command="sudo systemctl enable --now mc-panel.service" --quiet >/dev/null 2>&1 || true
+    TOKEN=$(gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
+      --command="sudo cat /etc/mc-panel.token" --quiet | tr -d '\r\n')
+    echo "=================================================================="
+    echo " 🌐 GCE Hyper Minecraft 総合 Web 管理サイト (安全 SSH トンネル接続)"
+    echo "=================================================================="
+    echo "  🔑 アクセストークン : ${TOKEN}"
+    if [[ -n "${WEB_HOST:-}" ]]; then
+      echo "  🔗 Cloud Shell 直リンク :"
+      echo "     https://${LOCAL_PORT}-${WEB_HOST}/?token=${TOKEN}"
+      echo "  ※ または Cloud Shell 右上「ウェブでプレビュー」→「ポート ${LOCAL_PORT}」を開き、"
+      echo "    上のトークンを貼り付けてログインしてください。"
+    else
+      echo "  🔗 ブラウザ URL :"
+      echo "     http://localhost:${LOCAL_PORT}/?token=${TOKEN}"
+    fi
+    echo "  ※ 閉じるには [Ctrl + C] を押してください（ゲームサーバーは止まりません）"
+    echo "=================================================================="
+    exec gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" -- \
+      -4 -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L "127.0.0.1:${LOCAL_PORT}:127.0.0.1:8765"
+    ;;
+
+  heal)
+    require_project
+    ensure_vm_running
+    ensure_vm_v4
+    REMOTE_ARGS=""
+    for a in "$@"; do
+      REMOTE_ARGS+=" $(printf '%q' "$a")"
+    done
+    if [[ -z "$REMOTE_ARGS" ]]; then
+      REMOTE_ARGS=" --force"
+    fi
+    gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
+      --command="sudo /usr/local/bin/mc-healer.py${REMOTE_ARGS}"
+    ;;
+
+  servers)
+    require_project
+    ensure_vm_running
+    ensure_vm_v4
+    if [[ $# -eq 0 ]]; then
+      set -- list
+    fi
+    REMOTE_ARGS=""
+    for a in "$@"; do
+      REMOTE_ARGS+=" $(printf '%q' "$a")"
+    done
+    gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
+      --command="sudo /usr/local/bin/mc-multi.py${REMOTE_ARGS}"
+    ;;
+
   setup-switch)
     require_project
     STATUS=$(gcloud compute instances describe "$INSTANCE_NAME" \
@@ -187,20 +342,173 @@ case "$CMD" in
     fi
     if [[ "$STATUS" != "RUNNING" ]]; then
       if [[ "${1:-}" == "--status" ]]; then
-        echo "[INFO] VM は現在停止中 (${STATUS}) です。起動後に確認するには bash mc-gce.sh start を実行してください。"
+        echo "[INFO] VM は現在停止中 (${STATUS}) です。"
         exit 0
       fi
-      echo "[INFO] VM が停止中のため自動で起動します..."
-      gcloud compute instances start "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" --quiet
-      wait_for_ssh
+      ensure_vm_running
     fi
-    ensure_vm_scripts_v3
+    ensure_vm_v4
     REMOTE_ARGS=""
     for a in "$@"; do
       REMOTE_ARGS+=" $(printf '%q' "$a")"
     done
     gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
       -- -t "sudo /usr/local/bin/mc-setup-switch${REMOTE_ARGS}"
+    ;;
+
+  setup-wake)
+    require_project
+    WAKE_NAME="mc-wake"
+    WAKE_ZONE="us-west1-b"
+    WAKE_FW="allow-minecraft-wake-java"
+    WAKE_MODE="install"
+    RESIZE_4="false"
+    for arg in "$@"; do
+      case "$arg" in
+        --resize-4vcpu) RESIZE_4="true" ;;
+        --status) WAKE_MODE="status" ;;
+        --reauth) WAKE_MODE="reauth" ;;
+        --destroy) WAKE_MODE="destroy" ;;
+        -h|--help)
+          echo "使い方: bash mc-gce.sh setup-wake [--resize-4vcpu|--status|--reauth|--destroy]"
+          exit 0
+          ;;
+        *) echo "[ERROR] 不明なオプション: $arg" >&2; exit 1 ;;
+      esac
+    done
+
+    if [[ "$WAKE_MODE" == "destroy" ]]; then
+      echo "[WAKE] 24時間 Wake-on-Join ゲートウェイ (${WAKE_NAME}) を削除します..."
+      gcloud compute instances delete "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" --quiet || true
+      gcloud compute firewall-rules delete "$WAKE_FW" --project="$PROJECT_ID" --quiet || true
+      # 東京メイン側で退避していた MCXboxBroadcast 拡張があれば復元
+      MAIN_ST=$(gcloud compute instances describe "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" --format='get(status)' 2>/dev/null || echo "")
+      if [[ "$MAIN_ST" == "RUNNING" ]]; then
+        gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" --command="
+          EXT_DIR=/opt/minecraft/plugins/Geyser-Spigot/extensions
+          if [[ -f \"\${EXT_DIR}/MCXboxBroadcastExtension.jar.disabled-by-wake\" ]]; then
+            sudo mv \"\${EXT_DIR}/MCXboxBroadcastExtension.jar.disabled-by-wake\" \"\${EXT_DIR}/MCXboxBroadcastExtension.jar\"
+            sudo systemctl restart minecraft || true
+          fi
+        " --quiet 2>/dev/null || true
+      fi
+      echo "[OK] Wake ゲートウェイを削除しました。"
+      exit 0
+    fi
+
+    if [[ "$WAKE_MODE" == "status" ]]; then
+      gcloud compute instances describe "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" \
+        --format='table(name,zone.basename(),machineType.basename(),status,networkInterfaces[0].accessConfigs[0].natIP:label=WAKE_IP)' 2>/dev/null \
+        || { echo "[INFO] Wake ゲートウェイ (${WAKE_NAME}) は未構築です。"; exit 0; }
+      gcloud compute ssh "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" \
+        --command="sudo systemctl is-active mc-wake-proxy mc-wake-xbox; sudo tail -n 15 /var/log/mc-wake-xbox.log" --quiet || true
+      exit 0
+    fi
+
+    # 8 vCPU 無料トライアル枠チェック
+    MAIN_MT=$(gcloud compute instances describe "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
+      --format='value(machineType.basename())' 2>/dev/null || echo "")
+    if [[ "$MAIN_MT" == *-8 ]] && [[ "$RESIZE_4" != "true" ]]; then
+      echo "=================================================================="
+      echo " ⚠️  無料トライアル 8 vCPU 同時上限の事前チェック"
+      echo "=================================================================="
+      echo "  現在の東京メイン機は ${MAIN_MT} (8 vCPU) です。"
+      echo "  常時無料枠の Wake ゲートウェイ (e2-micro = 2 vCPU) と同時稼働すると"
+      echo "  合計 10 vCPU となり、無料トライアルの 8 vCPU 上限を超過します。"
+      echo ""
+      echo "  ✅ 解決策 (同じ AMD Zen 5 4.1 GHz 最速クロック＆ワールド保持のまま):"
+      echo "     bash mc-gce.sh setup-wake --resize-4vcpu"
+      echo "     → 東京機を c4d-standard-4 (4 vCPU / 15GB RAM) に変更し、"
+      echo "       合計 6 vCPU (<= 8 vCPU) で 24h Wake-on-Join と完全両立させます！"
+      echo "  ※ すでに有料アカウントへアップグレード済みの場合は、そのまま続行可能です。"
+      echo "=================================================================="
+      read -r -p "  東京機を 4 vCPU へ自動調整して Wake ゲートウェイを構築しますか？ [Y/n]: " ans
+      if [[ ! "$ans" =~ ^[Nn]$ ]]; then
+        RESIZE_4="true"
+      fi
+    fi
+
+    # 東京メイン機が稼働中で MCXboxBroadcast 拡張が有効な場合、同一サブ垢のセッション競合を防ぐため自動退避
+    MAIN_ST=$(gcloud compute instances describe "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" --format='get(status)' 2>/dev/null || echo "")
+    if [[ "$MAIN_ST" == "RUNNING" ]]; then
+      gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" --command="
+        EXT_DIR=/opt/minecraft/plugins/Geyser-Spigot/extensions
+        if [[ -f \"\${EXT_DIR}/MCXboxBroadcastExtension.jar\" ]]; then
+          echo '[WAKE] 東京メイン側の重複 MCXboxBroadcast 拡張を一時退避します（Wake GW 側で一元配信）...'
+          sudo mv \"\${EXT_DIR}/MCXboxBroadcastExtension.jar\" \"\${EXT_DIR}/MCXboxBroadcastExtension.jar.disabled-by-wake\"
+          sudo systemctl restart minecraft || true
+        fi
+      " --quiet 2>/dev/null || true
+    fi
+
+    if [[ "$RESIZE_4" == "true" ]] && [[ "$MAIN_MT" == *-8 ]]; then
+      NEW_MT="${MAIN_MT%-8}-4"
+      echo "[WAKE] 東京メイン機 (${INSTANCE_NAME}) を ${MAIN_MT} -> ${NEW_MT} (4 vCPU / 同じ最速クロック) へ安全変更中..."
+      gcloud compute instances stop "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" --quiet || true
+      gcloud compute instances set-machine-type "$INSTANCE_NAME" \
+        --project="$PROJECT_ID" --zone="$ZONE" --machine-type="$NEW_MT" --quiet
+      MACHINE_TYPE="$NEW_MT"
+      save_env
+      echo "[OK] ${NEW_MT} へ変更完了（4 vCPU + e2-micro 2 vCPU = 合計 6 vCPU で無料トライアル完全対応！）"
+    fi
+
+    if ! gcloud compute firewall-rules describe "$WAKE_FW" --project="$PROJECT_ID" >/dev/null 2>&1; then
+      gcloud compute firewall-rules create "$WAKE_FW" \
+        --project="$PROJECT_ID" --direction=INGRESS --priority=1000 --network=default \
+        --action=ALLOW --rules=tcp:25565 --source-ranges=0.0.0.0/0 --target-tags=mc-wake-gw --quiet
+    fi
+
+    if ! gcloud compute instances describe "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" >/dev/null 2>&1; then
+      echo "[WAKE] 24時間常駐 Wake ゲートウェイ (${WAKE_NAME} / e2-micro @ ${WAKE_ZONE} 常時無料枠) を作成中..."
+      gcloud compute instances create "$WAKE_NAME" \
+        --project="$PROJECT_ID" \
+        --zone="$WAKE_ZONE" \
+        --machine-type=e2-micro \
+        --boot-disk-type=pd-standard \
+        --boot-disk-size=20GB \
+        --image-family=ubuntu-2404-lts-amd64 \
+        --image-project=ubuntu-os-cloud \
+        --tags=mc-wake-gw \
+        --scopes=https://www.googleapis.com/auth/compute \
+        --metadata="target-project=${PROJECT_ID},target-zone=${ZONE},target-instance=${INSTANCE_NAME}" \
+        --metadata-from-file="startup-script=${SCRIPT_DIR}/scripts/wake-gateway-startup.sh" \
+        --quiet
+    else
+      gcloud compute instances start "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" --quiet
+    fi
+
+    wait_for_ssh "$WAKE_NAME" "$WAKE_ZONE"
+    echo "[WAKE] 初回セットアップ (Java 21 + MCXboxBroadcastStandalone) の完了を待機中..."
+    for i in $(seq 1 36); do
+      if gcloud compute ssh "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" \
+        --command="test -f /opt/mc-wake/.ready" --quiet >/dev/null 2>&1; then
+        break
+      fi
+      [[ $((i % 3)) -eq 0 ]] && echo "  ... Wake GW 初期化中 ($((i * 5))秒経過) ..."
+      sleep 5
+    done
+    echo "[WAKE] Wake-on-Join プロキシ (mc_wake_proxy.py) を配置・起動中..."
+    gcloud compute scp "${SCRIPT_DIR}/vm-files/mc_wake_proxy.py" "${WAKE_NAME}:/tmp/mc_wake_proxy.py" \
+      --project="$PROJECT_ID" --zone="$WAKE_ZONE" --quiet
+    REAUTH_CMD=""
+    [[ "$WAKE_MODE" == "reauth" ]] && REAUTH_CMD="sudo rm -rf /opt/mc-wake/cache;"
+    gcloud compute ssh "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" --command="
+      sudo mkdir -p /opt/mc-wake
+      sudo mv /tmp/mc_wake_proxy.py /opt/mc-wake/mc-wake-proxy.py
+      sudo chmod +x /opt/mc-wake/mc-wake-proxy.py
+      ${REAUTH_CMD}
+      sudo systemctl daemon-reload
+      sudo systemctl enable --now mc-wake-proxy.service
+      sudo systemctl restart mc-wake-xbox.service
+    " --quiet
+
+    echo "=================================================================="
+    echo " 🔐 Wake ゲートウェイの Xbox Live 認証ログを表示します"
+    echo "    https://www.microsoft.com/link とコードが出たら専用サブ垢でログイン！"
+    echo "    認証成功 (Creation of Xbox LIVE session was successful!) を確認したら Ctrl+C で戻れます。"
+    echo "=================================================================="
+    gcloud compute ssh "$WAKE_NAME" --project="$PROJECT_ID" --zone="$WAKE_ZONE" \
+      -- -t "sudo tail -n 40 -f /var/log/mc-wake-xbox.log"
     ;;
 
   static-ip)
@@ -252,7 +560,7 @@ case "$CMD" in
           echo "[IP] 既存の固定 IP (${TARGET_IP}) を使用します。"
           if [[ "$CUR_IP" != "$TARGET_IP" ]]; then
             echo "[IP] VM の外部 IP を ${TARGET_IP} へ付け替えています..."
-            if [[ -n "$CUR_IP" ]] || [[ -n "$(gcloud compute instances describe "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" --format='get(networkInterfaces[0].accessConfigs[0].name)' 2>/dev/null || true)" ]]; then
+            if [[ -n "$(gcloud compute instances describe "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" --format='get(networkInterfaces[0].accessConfigs[0].name)' 2>/dev/null || true)" ]]; then
               gcloud compute instances delete-access-config "$INSTANCE_NAME" \
                 --project="$PROJECT_ID" --zone="$ZONE" --access-config-name="$AC_NAME" --quiet
             fi
@@ -292,7 +600,6 @@ case "$CMD" in
             --command="sudo /usr/local/bin/mc-tune-configs.py /opt/minecraft --external-ip $(printf '%q' "$TARGET_IP") || true; sudo systemctl restart minecraft" --quiet || true
         fi
         echo "✅ 固定 IP を有効化しました: ${TARGET_IP} (${ADDR_NAME})"
-        echo "   以後 stop/start してもアドレス ${TARGET_IP} (ポート 19132 / 25565) は変わりません！"
         ;;
 
       off)
@@ -337,7 +644,7 @@ case "$CMD" in
               --command="sudo /usr/local/bin/mc-tune-configs.py /opt/minecraft --external-ip $(printf '%q' "$NEW_IP") || true; sudo systemctl restart minecraft" --quiet || true
           fi
         fi
-        echo "✅ 固定 IP を解除・解放しました（今後の固定 IP 課金はありません）。"
+        echo "✅ 固定 IP を解除・解放しました。"
         ;;
 
       *)
@@ -379,8 +686,9 @@ case "$CMD" in
 
   console)
     require_project
+    SLOT="${1:-main}"
     exec gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
-      -- -t "sudo /usr/local/bin/mc-console"
+      -- -t "sudo /usr/local/bin/mc-console $(printf '%q' "$SLOT")"
     ;;
 
   cmd)
@@ -411,17 +719,21 @@ case "$CMD" in
 
   backup)
     require_project
+    SLOT="${1:-main}"
     gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
-      --command="sudo /usr/local/bin/mc-backup"
+      --command="sudo /usr/local/bin/mc-backup $(printf '%q' "$SLOT")"
     ;;
 
   download-world)
     require_project
-    echo "[BACKUP] 最新バックアップを作成してダウンロードします..."
+    SLOT="${1:-main}"
+    BDIR="/opt/minecraft/backups"
+    [[ "$SLOT" != "main" ]] && BDIR="/opt/minecraft-instances/${SLOT}/backups"
+    echo "[BACKUP] 最新バックアップを作成してダウンロードします (slot=${SLOT})..."
     gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
-      --command="sudo /usr/local/bin/mc-backup"
+      --command="sudo /usr/local/bin/mc-backup $(printf '%q' "$SLOT")"
     LATEST=$(gcloud compute ssh "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" \
-      --command="ls -1t /opt/minecraft/backups/worlds_*.tar.gz | head -n 1" | tr -d '\r\n')
+      --command="ls -1t ${BDIR}/worlds_*.tar.gz | head -n 1" | tr -d '\r\n')
     OUT_LOCAL="${SCRIPT_DIR}/$(basename "$LATEST")"
     gcloud compute scp "${INSTANCE_NAME}:${LATEST}" "$OUT_LOCAL" \
       --project="$PROJECT_ID" --zone="$ZONE"
@@ -454,7 +766,7 @@ case "$CMD" in
       echo "[CLEANUP] 予約済み固定 IP (${ADDR_NAME} @ ${REGION}) を解放中..."
       gcloud compute addresses delete "$ADDR_NAME" --project="$PROJECT_ID" --region="$REGION" --quiet || true
     fi
-    rm -f "$CONFIG_FILE"
+    rm -f "$CONFIG_FILE" "${SCRIPT_DIR}/.mc-gce.${INSTANCE_NAME}.env"
     echo "[OK] VM・ファイアウォール・固定 IP を完全に削除しました（以降の課金は 0 円です）。"
     ;;
 
